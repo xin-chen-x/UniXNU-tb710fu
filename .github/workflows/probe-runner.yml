@@ -1,0 +1,20 @@
+name: probe runner
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe26:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers; xcodebuild -version; ls /Applications | grep -i xcode
+  probe15:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers; xcodebuild -version; ls /Applications | grep -i xcode
+  probe14:
+    runs-on: macos-14
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers; xcodebuild -version; ls /Applications | grep -i xcode
