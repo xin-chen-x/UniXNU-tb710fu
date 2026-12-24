@@ -43,7 +43,7 @@ SOURCES = [PACKAGE / name for name in (
 HEADERS = [PACKAGE / name for name in (
     'Tb710fuInputHardware.h', 'Tb710fuInputConfig.h', 'Tb710fuInputHidSlots.h',
     'Tb710fuMem.h', 'Tb710fuGeni.h', 'Tb710fuBacklightCore.h', 'Tb710fuNvt.h', 'Tb710fuNvtFirmware.h',
-    'Tb710fuTracker.h', 'Tb710fuHid.h', 'Tb710fuSpmi.h', 'Tb710fuKeys.h',
+    'Tb710fuPogoGesture.h', 'Tb710fuTracker.h', 'Tb710fuHid.h', 'Tb710fuSpmi.h', 'Tb710fuKeys.h',
 )]
 KERNEL_IMAGE = DEVICE / '.local/prelink-kernel.macho'
 FIRMWARE_IMAGE = DEVICE / '.local/input-sources/firmware/novatek/novatek_nt36532_fw.bin'
@@ -167,6 +167,15 @@ def check_probe_contract():
             f'PE_parse_boot_argn("{name}"' in text for name in (
                 'tb710fu-touch-fuse', 'tb710fu-touch-irq',
                 'tb710fu-input-verbose', 'tb710fu-input-frames')),
+        'pogo_three_finger_gestures': (
+            'tb710fu_pogo_gesture_feed(' in text and
+            'tb710fu_pogo_gesture_reset(&pogoGesture)' in text and
+            all(shortcut in text for shortcut in (
+                'kbd_enqueue_tap(0x01u, 0x52u)',
+                'kbd_enqueue_tap(0x01u, 0x51u)',
+                'kbd_enqueue_tap(0x01u, 0x50u)',
+                'kbd_enqueue_tap(0x01u, 0x4fu)',
+                'kbd_enqueue_tap(0x09u, 0x07u)'))),
     }
     failed = [name for name, passed in checks.items() if not passed]
     if failed:
