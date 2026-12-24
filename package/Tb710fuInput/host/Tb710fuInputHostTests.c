@@ -20,6 +20,7 @@
 #include "Tb710fuKeys.h"
 #include "Tb710fuNvt.h"
 #include "Tb710fuNvtFirmware.h"
+#include "Tb710fuPogoGesture.h"
 #include "Tb710fuSpmi.h"
 #include "Tb710fuTracker.h"
 
@@ -1210,6 +1211,286 @@ static void test_backlight_panel(void)
     CHECK_EQ(model.level[1], 2040u);
 }
 
+/* ============================ Pogo gestures =============================== */
+
+static struct tb710fu_pogo_gesture_result pogo_feed_ms(
+    struct tb710fu_pogo_gesture *g, uint64_t ms, unsigned count,
+    const int8_t *ids, const int32_t *xs, const int32_t *ys, unsigned buttons)
+{
+    return tb710fu_pogo_gesture_feed(g, ms * 1000000ull, count, ids, xs, ys, buttons);
+}
+
+static struct tb710fu_pogo_gesture_result pogo_feed3(
+    struct tb710fu_pogo_gesture *g, uint64_t ms, int32_t x, int32_t y, unsigned buttons)
+{
+    const int8_t ids[3] = {0, 1, 2};
+    const int32_t xs[3] = {x, x + 100, x + 200};
+    const int32_t ys[3] = {y, y, y};
+    return pogo_feed_ms(g, ms, 3u, ids, xs, ys, buttons);
+}
+
+static struct tb710fu_pogo_gesture_result pogo_feed4(
+    struct tb710fu_pogo_gesture *g, uint64_t ms, int32_t x, int32_t y, unsigned buttons)
+{
+    const int8_t ids[4] = {0, 1, 2, 3};
+    const int32_t xs[4] = {x, x + 80, x + 160, x + 240};
+    const int32_t ys[4] = {y, y, y, y};
+    return pogo_feed_ms(g, ms, 4u, ids, xs, ys, buttons);
+}
+
+static struct tb710fu_pogo_gesture_result pogo_feed_none(
+    struct tb710fu_pogo_gesture *g, uint64_t ms, unsigned buttons)
+{
+    return pogo_feed_ms(g, ms, 0u, NULL, NULL, NULL, buttons);
+}
+
+static void test_pogo_gesture(void)
+{
+    struct tb710fu_pogo_gesture g;
+    struct tb710fu_pogo_gesture_result r;
+
+    /* One- and two-finger sessions pass straight through to the mouse path. */
+    {
+        const int8_t id1[1] = {0};
+        const int32_t x1[1] = {100};
+        const int32_t y1[1] = {100};
+        const int8_t id2[2] = {0, 1};
+        const int32_t x2a[2] = {100, 300};
+        const int32_t y2a[2] = {100, 100};
+        const int32_t y2b[2] = {800, 800};
+        tb710fu_pogo_gesture_reset(&g);
+        r = pogo_feed_ms(&g, 0u, 1u, id1, x1, y1, 0u);
+        CHECK_EQ(r.suppress, 0u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_ms(&g, 10u, 1u, id1, x1, y1, 0u);
+        CHECK_EQ(r.suppress, 0u);
+        r = pogo_feed_ms(&g, 20u, 2u, id2, x2a, y2a, 0u);
+        CHECK_EQ(r.suppress, 0u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_ms(&g, 30u, 2u, id2, x2a, y2b, 0u);
+        CHECK_EQ(r.suppress, 0u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    }
+
+    /* Three-finger swipes in all four directions, fired once per session. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed3(&g, 20u, 100, 500, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed3(&g, 40u, 100, 250, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_MISSION_CONTROL);
+    r = pogo_feed3(&g, 60u, 100, 100, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    /* Partial lift (3 -> 2 -> 1 -> 0) stays suppressed and fires nothing. */
+    {
+        const int8_t ids2[2] = {0, 1};
+        const int32_t xs2[2] = {100, 200};
+        const int32_t ys2[2] = {100, 100};
+        const int8_t id1[1] = {0};
+        const int32_t x1[1] = {100};
+        const int32_t y1[1] = {100};
+        r = pogo_feed_ms(&g, 80u, 2u, ids2, xs2, ys2, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_ms(&g, 100u, 1u, id1, x1, y1, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_none(&g, 120u, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_ms(&g, 140u, 1u, id1, x1, y1, 0u);
+        CHECK_EQ(r.suppress, 0u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    }
+
+    /* Swipe down -> App Expose, exactly at the threshold. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 200, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed3(&g, 30u, 100, 499, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed3(&g, 40u, 100, 500, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_APP_EXPOSE);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed_none(&g, 60u, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+
+    /* Swipe left -> Space Right; swipe right -> Space Left. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 500, 600, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed3(&g, 30u, 150, 600, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_SPACE_RIGHT);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed3(&g, 50u, 50, 600, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed_none(&g, 70u, 0u);
+
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed3(&g, 30u, 450, 600, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_SPACE_LEFT);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed_none(&g, 70u, 0u);
+
+    /* Four-finger swipes are also recognized. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed4(&g, 0u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed4(&g, 30u, 100, 250, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_MISSION_CONTROL);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed_none(&g, 60u, 0u);
+
+    /* Contact IDs may arrive in any order; baselines follow the ID. */
+    {
+        const int8_t idsA[3] = {0, 1, 2};
+        const int8_t idsB[3] = {2, 0, 1};
+        const int32_t xsA[3] = {100, 200, 300};
+        const int32_t xsB[3] = {300, 100, 200};
+        const int32_t ysA[3] = {600, 600, 600};
+        const int32_t ysB[3] = {250, 250, 250};
+        tb710fu_pogo_gesture_reset(&g);
+        r = pogo_feed_ms(&g, 0u, 3u, idsA, xsA, ysA, 0u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_ms(&g, 30u, 3u, idsB, xsB, ysB, 0u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_MISSION_CONTROL);
+        CHECK_EQ(r.suppress, 1u);
+    }
+
+    /* Three-finger tap -> Look Up, including staggered finger lift. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed_none(&g, 100u, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_LOOKUP);
+    r = pogo_feed3(&g, 200u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    {
+        const int8_t ids2[2] = {0, 1};
+        const int32_t xs2[2] = {100, 200};
+        const int32_t ys2[2] = {600, 600};
+        const int8_t id1[1] = {0};
+        const int32_t x1[1] = {100};
+        const int32_t y1[1] = {600};
+        r = pogo_feed_ms(&g, 250u, 2u, ids2, xs2, ys2, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_ms(&g, 280u, 1u, id1, x1, y1, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_none(&g, 320u, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_LOOKUP);
+    }
+
+    /* Tap duration limits: too short or too long is not Look Up. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    r = pogo_feed_none(&g, 5u, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    CHECK_EQ(r.suppress, 1u);
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    r = pogo_feed_none(&g, 400u, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+
+    /* Tap travel limits: 85 raw units is allowed, 86 rejects the tap. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    r = pogo_feed3(&g, 50u, 100, 515, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed_none(&g, 100u, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_LOOKUP);
+
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    r = pogo_feed3(&g, 50u, 100, 514, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed_none(&g, 100u, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+
+    /* Four-finger tap is not Look Up. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed4(&g, 0u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed_none(&g, 100u, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+
+    /* A fourth finger joining mid-session turns a would-be tap into a non-tap. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed4(&g, 50u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed_none(&g, 100u, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+
+    /* Physical button activity invalidates both tap and swipe. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 1u);
+    CHECK_EQ(r.suppress, 1u);
+    r = pogo_feed_none(&g, 100u, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    r = pogo_feed3(&g, 30u, 100, 200, 1u);
+    CHECK_EQ(r.suppress, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed_none(&g, 80u, 1u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    r = pogo_feed_none(&g, 100u, 0u);
+    CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+
+    /* Partial lift suppression: swinging two remaining fingers is not a scroll
+     * or swipe, and no Look Up is emitted after the extra travel. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    {
+        const int8_t ids2[2] = {0, 1};
+        const int32_t xs2[2] = {500, 600};
+        const int32_t ys2[2] = {600, 600};
+        const int8_t id1[1] = {0};
+        const int32_t x1[1] = {900};
+        const int32_t y1[1] = {600};
+        r = pogo_feed_ms(&g, 30u, 2u, ids2, xs2, ys2, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_ms(&g, 60u, 1u, id1, x1, y1, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+        r = pogo_feed_none(&g, 100u, 0u);
+        CHECK_EQ(r.suppress, 1u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    }
+
+    /* Reset (detach / touchpad toggle) clears an in-flight session. */
+    tb710fu_pogo_gesture_reset(&g);
+    r = pogo_feed3(&g, 0u, 100, 600, 0u);
+    CHECK_EQ(r.suppress, 1u);
+    tb710fu_pogo_gesture_reset(&g);
+    {
+        const int8_t id1[1] = {0};
+        const int32_t x1[1] = {100};
+        const int32_t y1[1] = {600};
+        r = pogo_feed_ms(&g, 10u, 1u, id1, x1, y1, 0u);
+        CHECK_EQ(r.suppress, 0u);
+        CHECK_EQ(r.action, TB710FU_POGO_GESTURE_NONE);
+    }
+}
+
 /* =================================== main ================================== */
 
 int main(void)
@@ -1223,6 +1504,7 @@ int main(void)
     test_spmi_and_keys();
     test_firmware();
     test_nvt_download();
+    test_pogo_gesture();
 
     if (g_failures) {
         printf("FAILED %d of %d checks\n", g_failures, g_checks);
