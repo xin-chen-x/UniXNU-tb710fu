@@ -39,6 +39,7 @@
 #include "Opd2515TouchProto.h"
 #include "Opd2515TouchGesture.h"
 #include "Opd2515KbdProto.h"
+#include "Tb710fuPogoGesture.h"
 
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *);
 extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
@@ -2886,6 +2887,9 @@ void keys_start(void)
             uint32_t attachRxFrames = 0u;
             uint32_t retryCount = 0u;
             uint64_t lastKickNs = 0u;
+            struct tb710fu_pogo_gesture pogoGesture;
+
+            tb710fu_pogo_gesture_reset(&pogoGesture);
 
             auto emitKb = [&](bool force) {
                 uint8_t rep[8] = {};
@@ -2949,6 +2953,7 @@ void keys_start(void)
                 gPogoState.prevActiveCount = 0u;
                 gPogoState.tapPendingBtn = 0u;
                 gPogoState.tapReleaseNs = 0u;
+                tb710fu_pogo_gesture_reset(&pogoGesture);
             };
 
             while (!gStop) {
@@ -3055,6 +3060,7 @@ void keys_start(void)
                                             TB710FU_LOG("pogo: fnMode=%u\n", gPogoState.fnMode ? 1u : 0u);
                                         } else if (u == 0x0392u) {
                                             gPogoState.tpDisabled = !gPogoState.tpDisabled;
+                                            tb710fu_pogo_gesture_reset(&pogoGesture);
                                             TB710FU_LOG("pogo: touchpad disabled=%u\n", gPogoState.tpDisabled ? 1u : 0u);
                                         }
                                     }
@@ -3128,9 +3134,32 @@ void keys_start(void)
                                         }
                                         gPogoState.prevActiveCount = (uint8_t)activeCount;
 
+                                        const tb710fu_pogo_gesture_result pogoGest = tb710fu_pogo_gesture_feed(
+                                            &pogoGesture, now, activeCount, actId, actX, actY,
+                                            (unsigned)(rawButtons | gPogoState.btnCommitted));
+                                        if (pogoGest.action != TB710FU_POGO_GESTURE_NONE) {
+                                            switch (pogoGest.action) {
+                                            case TB710FU_POGO_GESTURE_MISSION_CONTROL: kbd_enqueue_tap(0x01u, 0x52u); break;
+                                            case TB710FU_POGO_GESTURE_APP_EXPOSE:      kbd_enqueue_tap(0x01u, 0x51u); break;
+                                            case TB710FU_POGO_GESTURE_SPACE_LEFT:      kbd_enqueue_tap(0x01u, 0x50u); break;
+                                            case TB710FU_POGO_GESTURE_SPACE_RIGHT:     kbd_enqueue_tap(0x01u, 0x4fu); break;
+                                            case TB710FU_POGO_GESTURE_LOOKUP:          kbd_enqueue_tap(0x09u, 0x07u); break;
+                                            default: break;
+                                            }
+                                        }
+                                        if (pogoGest.suppress) {
+                                            gPogoState.tapPendingBtn = 0u;
+                                            gPogoState.tapReleaseNs = 0u;
+                                            gPogoState.touchHavePrev = false;
+                                            gPogoState.trackId = -1;
+                                            gPogoState.accX = gPogoState.accY = 0;
+                                            gPogoState.scrollValid = false;
+                                            gPogoState.accScrollY = 0;
+                                        }
+
                                         int8_t dx = 0, dy = 0, wheel = 0;
                                         auto clamp8 = [](int32_t v) -> int8_t { return v > 127 ? 127 : (v < -127 ? -127 : (int8_t)v); };
-                                        if (activeCount == 1u) {
+                                        if (!pogoGest.suppress && activeCount == 1u) {
                                             gPogoState.scrollValid = false;
                                             gPogoState.accScrollY = 0;
                                             if (gPogoState.touchHavePrev && gPogoState.trackId == actId[0]) {
@@ -3155,7 +3184,7 @@ void keys_start(void)
                                             gPogoState.touchPrevX = actX[0];
                                             gPogoState.touchPrevY = actY[0];
                                             gPogoState.touchHavePrev = true;
-                                        } else if (activeCount >= 2u) {
+                                        } else if (!pogoGest.suppress && activeCount >= 2u) {
                                             gPogoState.touchHavePrev = false;
                                             gPogoState.accX = gPogoState.accY = 0;
                                             const int32_t midY = (actY[0] + actY[1]) / 2;
@@ -3180,7 +3209,7 @@ void keys_start(void)
                                             gPogoState.scrollValid = false;
                                             gPogoState.accScrollY = 0;
                                         }
-                                        const uint8_t finalBtn = outButtons ? outButtons : gPogoState.tapPendingBtn;
+                                        const uint8_t finalBtn = outButtons ? outButtons : (pogoGest.suppress ? 0u : gPogoState.tapPendingBtn);
                                         if (finalBtn != gPogoState.prevTouchButtons || dx != 0 || dy != 0 || wheel != 0) {
                                             gPogoState.prevTouchButtons = finalBtn;
                                             pogo_mouse_submit(finalBtn, dx, dy, wheel);
