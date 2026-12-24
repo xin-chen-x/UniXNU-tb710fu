@@ -49,6 +49,17 @@ jobs:
           ref: fabdf173f4de125f4e5d09c961539658694e95f6
           path: .work/Adreno740
           persist-credentials: false
+      - name: Advance the framework XnuPrelink gitlink to the device feed pin
+        run: |
+          set -euo pipefail
+          # UniXNU@0c1bac3 records kits/XnuPrelink at 440589b0, while this device
+          # pins c9082c97 (paired with 0029-tb710fu-native-rodata-segment.patch).
+          # feeds.resolve takes the framework submodule directory before the git
+          # feed, so move the framework gitlink to the device pin before fetch.
+          git -C .work/UniXNU submodule update --init --depth 1 -- kits/XnuPrelink
+          git -C .work/UniXNU/kits/XnuPrelink fetch --depth 1 origin c9082c97af3e5445dbce5e1739d24dfa225c0042
+          git -C .work/UniXNU/kits/XnuPrelink checkout --detach FETCH_HEAD
+          git -C .work/UniXNU add kits/XnuPrelink
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.13'
