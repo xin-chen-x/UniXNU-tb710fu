@@ -7,10 +7,16 @@ on:
         type: choice
         options: [prelink, native, ufs-source, ufs-bridges, ufs-integrated]
         default: prelink
+      runner:
+        description: Hosted macOS 26 image (both carry Xcode 26.6); intel when arm64 capacity is short
+        type: choice
+        options: [macos-26, macos-26-intel]
+        default: macos-26
 permissions:
   contents: read
 concurrency:
-  group: tb710fu-macos-cloud
+  # per runner image, so an Intel build and an arm64 attempt can run side by side
+  group: tb710fu-macos-cloud-${{ inputs.runner || 'macos-26' }}
   cancel-in-progress: false
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
@@ -22,7 +28,7 @@ defaults:
     shell: bash
 jobs:
   kernel:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 90
     steps:
       - name: Check out the private device project
@@ -70,7 +76,34 @@ jobs:
       - name: Install the official host tools
         run: |
           set -euo pipefail
-          brew install llvm lld mtools dtc
+          if [ "$(uname -m)" = x86_64 ]; then
+            # Homebrew has no Intel macOS 26 bottles for llvm/lld/dtc, so brew would build
+            # LLVM from source for hours.  conda-forge ships the same LLVM 23 line prebuilt
+            # for osx-64; expose it where `brew --prefix llvm|lld` and the scripts look
+            # (keg-only like Homebrew's, so Apple clang stays first on PATH).
+            MM="$RUNNER_TEMP/micromamba"
+            curl -fsSL https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o "$MM"
+            chmod +x "$MM"
+            TC="$RUNNER_TEMP/llvm-osx64"
+            "$MM" create -y -q -r "$RUNNER_TEMP/mamba" -p "$TC" -c conda-forge --override-channels \
+              clang=23.1.7 lld=23.1.7 llvm-tools=23.1.7 dtc
+            OPT="$(brew --prefix)/opt"
+            mkdir -p "$OPT"
+            ln -sfn "$TC" "$OPT/llvm"
+            ln -sfn "$TC" "$OPT/lld"
+            printf '#!/bin/sh\nexec "%s/bin/dtc" "$@"\n' "$TC" > "$(brew --prefix)/bin/dtc"
+            chmod +x "$(brew --prefix)/bin/dtc"
+            test "$(brew --prefix llvm)" = "$OPT/llvm"
+            "$TC/bin/clang" --version
+            for t in arm64e-apple-macos aarch64-unknown-windows; do
+              echo 'int f(void){return 0;}' | "$TC/bin/clang" --target=$t -c -x c - -o /dev/null
+            done
+            "$TC/bin/ld.lld" --version
+            dtc --version
+            brew install mtools
+          else
+            brew install llvm lld mtools dtc
+          fi
           if ! command -v unifdef >/dev/null; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
