@@ -42,7 +42,21 @@
 #define TB710FU_HID_POINTER_MAX       32767u
 #define TB710FU_HID_PEN_REPORT_ID     4u
 #define TB710FU_HID_PEN_BYTES         10u
-#define TB710FU_HID_POGO_MOUSE_BYTES  4u
+#define TB710FU_HID_POGO_MOUSE_BYTES  7u
+
+/* Resolution the Pogo wheel/Z elements make macOS derive.
+ *
+ * IOHIDEventService::determineResolution() divides before shifting and
+ * truncates, so the declared ranges give (65534 / 2048) = 31, i.e. 31 << 16,
+ * not the 32 an exact ratio would suggest. That still clears the 18 << 16
+ * pixel-precise threshold and stays under 50 << 16, which is where macOS turns
+ * on its scroll-consume accumulator and starts withholding fine deltas.
+ * Tb710fuInputHostTests.c recomputes this from the descriptor bytes. */
+#define TB710FU_HID_POGO_SCROLL_LOGICAL_MIN  (-32767)
+#define TB710FU_HID_POGO_SCROLL_LOGICAL_MAX  32767
+#define TB710FU_HID_POGO_SCROLL_PHYSICAL_MIN (-1024)
+#define TB710FU_HID_POGO_SCROLL_PHYSICAL_MAX 1024
+#define TB710FU_HID_POGO_SCROLL_RESOLUTION   31
 
 #define TB710FU_HID_KEY_POWER         (1u << 0)
 #define TB710FU_HID_KEY_VOLUME_UP     (1u << 1)
@@ -53,6 +67,18 @@ struct tb710fu_hid_contact {
     int active;         /* 1 = tip down + touch valid (0x03), 0 = tip up + touch valid (0x02) */
     uint16_t x;         /* normalized 0..32767 */
     uint16_t y;         /* normalized 0..32767 */
+};
+
+/* One relative scroll axis as macOS reads it back out of a descriptor. */
+struct tb710fu_hid_scroll_axis {
+    int valid;          /* 1 = a Generic Desktop Wheel/Z relative field was found */
+    unsigned usage;     /* 0x38 = Wheel (vertical), 0x32 = Z (horizontal) */
+    unsigned report_size;
+    int32_t logical_min;
+    int32_t logical_max;
+    int32_t physical_min;
+    int32_t physical_max;
+    unsigned unit_exponent;
 };
 
 extern const uint8_t tb710fu_hid_touch_descriptor[];
@@ -85,13 +111,22 @@ unsigned tb710fu_hid_pen_report(int in_range, int tip, int barrel1, int barrel2,
                                 int8_t tilt_x, int8_t tilt_y,
                                 uint8_t *report, size_t bytes);
 
-/* Pack one relative touchpad mouse report (buttons, dx, dy, wheel = 4 bytes). */
-unsigned tb710fu_hid_pogo_mouse_report(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel,
+/* Pack one relative touchpad mouse report: buttons, 8-bit dx/dy, then two
+ * 16-bit high-resolution scroll counts (wheel = vertical, pan = horizontal),
+ * 7 bytes in total. */
+unsigned tb710fu_hid_pogo_mouse_report(uint8_t buttons, int8_t dx, int8_t dy,
+                                       int16_t wheel, int16_t pan,
                                        uint8_t *report, size_t bytes);
 
 /* Minimal HID item interpreter used by the host tests: returns the total
  * number of Input-report bits the descriptor declares for `report_id`, or 0
  * when the descriptor is inconsistent. */
 unsigned tb710fu_hid_report_bits(const uint8_t *descriptor, size_t bytes, unsigned report_id);
+
+/* Report the first relative Generic Desktop Wheel/Z field in the descriptor so
+ * the tests can re-derive the scroll resolution macOS will compute. Returns 1
+ * when such a field was found and `out` was filled in. */
+int tb710fu_hid_scroll_axis(const uint8_t *descriptor, size_t bytes, unsigned report_id,
+                            struct tb710fu_hid_scroll_axis *out);
 
 #endif /* TB710FU_HID_H */

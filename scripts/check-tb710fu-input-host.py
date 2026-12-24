@@ -176,6 +176,15 @@ def check_probe_contract():
                 'kbd_enqueue_tap(0x01u, 0x50u)',
                 'kbd_enqueue_tap(0x01u, 0x4fu)',
                 'kbd_enqueue_tap(0x09u, 0x07u)'))),
+        # Precise scrolling depends on three things staying together: the
+        # tracker that produces sub-count movement, the two-finger branch that
+        # feeds it, and the 16-bit counts reaching the report writer. Losing any
+        # of them silently returns to line notches.
+        'pogo_high_res_scroll': (
+            'tb710fu_pogo_scroll_feed(&gPogoState.scroll' in text and
+            'tb710fu_pogo_scroll_stop(&gPogoState.scroll)' in text and
+            'tb710fu_pogo_scroll_reset(&gPogoState.scroll)' in text and
+            'pogo_mouse_submit(finalBtn, dx, dy, wheel, pan)' in text),
     }
     failed = [name for name, passed in checks.items() if not passed]
     if failed:

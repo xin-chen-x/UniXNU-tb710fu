@@ -21,6 +21,7 @@
 #include "Tb710fuNvt.h"
 #include "Tb710fuNvtFirmware.h"
 #include "Tb710fuPogoGesture.h"
+#include "Tb710fuPogoScroll.h"
 #include "Tb710fuSpmi.h"
 #include "Tb710fuTracker.h"
 
@@ -1493,6 +1494,199 @@ static void test_pogo_gesture(void)
 
 /* =================================== main ================================== */
 
+/* =========================== Pogo touchpad scroll ========================== */
+
+/* Re-derive the scroll resolution macOS computes for the Pogo wheel element
+ * and assert it lands in the window that gives pixel-precise scrolling.
+ *
+ * IOHIDEventService::determineResolution() is
+ *     (logicalMax - logicalMin) / (physicalMax - physicalMin), scaled by the
+ * unit exponent, then shifted into 16.16 and compared by IOHIPointing with
+ * 2 * kDefaultScrollFixedResolution (18 << 16). Anything at or below that
+ * arrives as discrete line notches; the value is also kept under 50 << 16
+ * because at that point macOS enables its scroll-consume accumulator and
+ * withholds small deltas.
+ *
+ * This test exists because the descriptor is hand-written: a changed range or
+ * a dropped physical item silently costs the whole precise-scroll path. */
+static void test_pogo_scroll_descriptor(void)
+{
+    struct tb710fu_hid_scroll_axis axis;
+    int32_t logical_diff, physical_diff, resolution;
+
+    CHECK_EQ(tb710fu_hid_report_bits(tb710fu_hid_pogo_mouse_descriptor,
+                                     tb710fu_hid_pogo_mouse_descriptor_bytes, 0u),
+             TB710FU_HID_POGO_MOUSE_BYTES * 8u);
+    CHECK_EQ(tb710fu_hid_pogo_mouse_descriptor_bytes > 0u, 1);
+
+    CHECK_EQ(tb710fu_hid_scroll_axis(tb710fu_hid_pogo_mouse_descriptor,
+                                     tb710fu_hid_pogo_mouse_descriptor_bytes, 0u, &axis), 1);
+    CHECK_EQ(axis.usage, 0x38u);          /* Wheel, the vertical axis. */
+    CHECK_EQ(axis.report_size, 16u);
+    CHECK_EQ(axis.logical_min, TB710FU_HID_POGO_SCROLL_LOGICAL_MIN);
+    CHECK_EQ(axis.logical_max, TB710FU_HID_POGO_SCROLL_LOGICAL_MAX);
+    CHECK_EQ(axis.physical_min, TB710FU_HID_POGO_SCROLL_PHYSICAL_MIN);
+    CHECK_EQ(axis.physical_max, TB710FU_HID_POGO_SCROLL_PHYSICAL_MAX);
+    CHECK_EQ(axis.unit_exponent, 0u);
+
+    logical_diff = axis.logical_max - axis.logical_min;
+    physical_diff = axis.physical_max - axis.physical_min;
+    CHECK(physical_diff > 0);
+    resolution = (logical_diff / physical_diff) << 16;
+    CHECK_EQ(resolution, TB710FU_HID_POGO_SCROLL_RESOLUTION << 16);
+    /* Pixel-precise scrolling requires strictly more than 18 << 16. */
+    CHECK(resolution > (18 << 16));
+    /* Stay below the threshold where macOS starts withholding fine deltas. */
+    CHECK(resolution < (50 << 16));
+
+    /* The vertical and horizontal fields must be the last two Input items, in
+     * that order, or the report writer no longer matches the descriptor. */
+    {
+        static const uint8_t wheel_z[] = {
+            0x09u, 0x38u,                        /* Usage (Wheel) */
+            0x09u, 0x32u,                        /* Usage (Z) */
+            0x16u, 0x01u, 0x80u,                 /* Logical Minimum -32767 */
+            0x26u, 0xFFu, 0x7Fu,                 /* Logical Maximum 32767 */
+            0x36u, 0x00u, 0xFCu,                 /* Physical Minimum -1024 */
+            0x46u, 0x00u, 0x04u,                 /* Physical Maximum 1024 */
+            0x75u, 0x10u,                        /* Report Size 16 */
+            0x95u, 0x02u,                        /* Report Count 2 */
+            0x81u, 0x06u,                        /* Input (Data, Var, Rel) */
+        };
+
+        CHECK(contains_bytes(tb710fu_hid_pogo_mouse_descriptor,
+                             tb710fu_hid_pogo_mouse_descriptor_bytes,
+                             wheel_z, sizeof(wheel_z)));
+    }
+}
+
+static void test_pogo_scroll_core(void)
+{
+    struct tb710fu_pogo_scroll scroll;
+    struct tb710fu_pogo_scroll_result r;
+
+    /* A fresh tracker never emits on its first frame: that frame only anchors. */
+    tb710fu_pogo_scroll_reset(&scroll);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 1000, 1000);
+    CHECK_EQ(r.vertical, 0);
+    CHECK_EQ(r.horizontal, 0);
+    CHECK_EQ(r.moved, 0);
+
+    /* Small movement below START_RAW stays silent, so a two-finger tap (right
+     * click) never scrolls the page. */
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 1000, 1003);
+    CHECK_EQ(r.moved, 0);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 1000, 1005);
+    CHECK_EQ(r.moved, 0);
+
+    /* The gain reproduces the old count rate: 28 raw units are one count, but
+     * the fraction is handed out as soon as it crosses a count instead of
+     * waiting for the whole 28. With 8 raw units per frame, the third frame
+     * reaches 24 (no count yet), the fourth crosses 28 and emits one. */
+    tb710fu_pogo_scroll_reset(&scroll);
+    CHECK_EQ(scroll.accPerCount, TB710FU_POGO_SCROLL_ACC_PER_COUNT);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
+    CHECK_EQ(r.moved, 0);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -8);
+    CHECK_EQ(r.moved, 0);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -16);
+    CHECK_EQ(r.moved, 0);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -24);
+    CHECK_EQ(r.moved, 0);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -32);
+    CHECK_EQ(r.moved, 1);
+    CHECK_EQ(r.vertical, 1);              /* 32 raw >= 28 -> one count */
+    /* The accumulated sign follows the direction of travel: fingers moving up
+     * (negative dy) scroll positively, so the leftover is positive too. */
+    CHECK_EQ(scroll.accY, 4 * 256);       /* 4 raw units carried forward */
+
+    /* The whole point of keeping the fraction: a slow drag emits on many frames
+     * instead of one click per 28 raw units. 56 raw units in small steps must
+     * produce 2 counts spread over frames, not one lump. */
+    {
+        int framesWithMotion = 0;
+        int total = 0;
+        int index;
+
+        tb710fu_pogo_scroll_reset(&scroll);
+        (void)tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
+        /* Walk the centroid upward by 2 raw units per frame for 28 frames, so
+         * 56 raw units of travel reach the tracker. */
+        for (index = 1; index <= 28; ++index) {
+            r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -2 * index);
+            if (r.moved) framesWithMotion++;
+            total += r.vertical;
+        }
+        /* 56 raw units / 28 per count = 2 counts, delivered on 2 frames. */
+        CHECK_EQ(total, 2);
+        CHECK_EQ(framesWithMotion, 2);
+    }
+
+    /* Gain scales the distance without changing direction, and a nonsense
+     * value falls back to 100. */
+    tb710fu_pogo_scroll_reset(&scroll);
+    tb710fu_pogo_scroll_set_gain(&scroll, 200);
+    CHECK(scroll.accPerCount < TB710FU_POGO_SCROLL_ACC_PER_COUNT);
+    tb710fu_pogo_scroll_set_gain(&scroll, 0);
+    CHECK_EQ(scroll.accPerCount, TB710FU_POGO_SCROLL_ACC_PER_COUNT);
+
+    /* Direction: a finger moving down (dy > 0) keeps the previous code's
+     * negative wheel sign, so the feel of the gesture does not flip. */
+    tb710fu_pogo_scroll_reset(&scroll);
+    (void)tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 28);
+    CHECK_EQ(r.vertical, -1);             /* 28 raw = one count, negative sign */
+
+    /* Horizontal movement is carried on its own axis and does not leak into
+     * the vertical one. */
+    tb710fu_pogo_scroll_reset(&scroll);
+    (void)tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 28, 0);
+    CHECK_EQ(r.horizontal, 1);            /* same rate, positive = content right */
+    CHECK_EQ(r.vertical, 0);
+
+    /* A jump beyond the plausibility bound is a contact change, not movement:
+     * follow it without scrolling. */
+    tb710fu_pogo_scroll_reset(&scroll);
+    (void)tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, TB710FU_POGO_SCROLL_JUMP_RAW + 1);
+    CHECK_EQ(r.moved, 0);
+    CHECK_EQ(scroll.prevY, TB710FU_POGO_SCROLL_JUMP_RAW + 1);
+    CHECK_EQ(scroll.started, 0u);
+
+    /* A contact change re-anchors, so a finger lift-and-replace never injects
+     * a jump into the scroll. */
+    tb710fu_pogo_scroll_reset(&scroll);
+    (void)tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
+    (void)tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -20);
+    r = tb710fu_pogo_scroll_feed(&scroll, 2, 3, 900, 900);
+    CHECK_EQ(r.moved, 0);
+    CHECK_EQ(scroll.prevY, 900);
+
+    /* Stopping clears the emission state but keeps nothing stale behind. */
+    tb710fu_pogo_scroll_stop(&scroll);
+    CHECK_EQ(scroll.valid, 0u);
+    CHECK_EQ(scroll.started, 0u);
+    CHECK_EQ(scroll.accX, 0);
+    CHECK_EQ(scroll.accY, 0);
+
+    /* Report packing: buttons, 8-bit deltas, then little-endian 16-bit counts. */
+    {
+        uint8_t report[TB710FU_HID_POGO_MOUSE_BYTES];
+
+        CHECK_EQ(tb710fu_hid_pogo_mouse_report(3u, -5, 7, 300, -2, report, sizeof(report)),
+                 TB710FU_HID_POGO_MOUSE_BYTES);
+        CHECK_EQ(report[0], 3u);
+        CHECK_EQ(report[1], (uint8_t)(int8_t)-5);
+        CHECK_EQ(report[2], 7u);
+        CHECK_EQ(report[3], 300u & 0xFFu);
+        CHECK_EQ(report[4], 300u >> 8);
+        CHECK_EQ(report[5], (uint8_t)(int16_t)-2 & 0xFFu);
+        CHECK_EQ(report[6], 0xFFu);          /* -2 high byte */
+        CHECK_EQ(tb710fu_hid_pogo_mouse_report(0u, 0, 0, 0, 0, report, 4u), 0u);
+    }
+}
+
 int main(void)
 {
     test_backlight_panel();
@@ -1505,6 +1699,8 @@ int main(void)
     test_firmware();
     test_nvt_download();
     test_pogo_gesture();
+    test_pogo_scroll_descriptor();
+    test_pogo_scroll_core();
 
     if (g_failures) {
         printf("FAILED %d of %d checks\n", g_failures, g_checks);
