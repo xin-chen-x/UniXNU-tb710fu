@@ -15,6 +15,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "Tb710fuPogoScroll.h"
+
 #define TB710FU_POGO_PPP_FLAG1          0x7Eu
 #define TB710FU_POGO_PPP_FLAG2          0xFFu
 #define TB710FU_POGO_PPP_ESC            0x7Du
@@ -107,9 +109,7 @@ struct tb710fu_pogo_state {
     int32_t touchPrevY;
     int32_t accX;
     int32_t accY;
-    bool scrollValid;
-    int32_t scrollPrevY;
-    int32_t accScrollY;
+    struct tb710fu_pogo_scroll scroll;
     uint8_t btnRaw;
     uint8_t btnRawCount;
     uint8_t btnCommitted;

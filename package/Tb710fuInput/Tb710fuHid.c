@@ -212,11 +212,34 @@ const uint8_t tb710fu_hid_pen_descriptor[] = {
 };
 
 const uint8_t tb710fu_hid_pogo_mouse_descriptor[] = {
-    /* Relative Mouse + Wheel for Pogo Touchpad (4 bytes, no Report ID):
-     * byte 0: Left(bit0), Right(bit1), 6 pad
-     * byte 1: rel X (-127..127)
-     * byte 2: rel Y (-127..127)
-     * byte 3: rel Wheel (-127..127) */
+    /* Relative Mouse + high-resolution Wheel/Z for the Pogo touchpad
+     * (7 bytes, no Report ID; 2 + 6 + 8 + 8 + 16 + 16 = 56 bits):
+     *   byte 0     Left(bit0), Right(bit1), 6 pad
+     *   byte 1     rel X (-127..127)
+     *   byte 2     rel Y (-127..127)
+     *   bytes 3-4  Wheel, 16-bit little endian, -32767..32767
+     *   bytes 5-6  Z (horizontal scroll), 16-bit little endian
+     *
+     * Why the odd-looking physical ranges: macOS only treats a scroll axis as
+     * pixel-precise when IOHIDEventService::determineResolution() returns more
+     * than 18 << 16 for it, and that function is
+     *
+     *     resolution = (logicalMax - logicalMin) / (physicalMax - physicalMin)
+     *
+     * with the physical difference scaled by the unit exponent. A plain wheel
+     * declares no physical range at all, so the ratio collapses to zero and
+     * every notch arrives as a discrete line. Declaring logical +-32767 against
+     * physical +-1024 yields 31 << 16 (the division truncates), which clears
+     * the precise-scrolling threshold while staying below 50 << 16: above that
+     * macOS also switches on its scroll-consume accumulator, which withholds
+     * fine deltas until they add up and is exactly the stutter this change
+     * removes.
+     *
+     * Generic Desktop Z is the horizontal axis because
+     * IOHIDEventDriver::handleScrollReport() maps GD Wheel/Dial to vertical,
+     * GD Z to horizontal and Consumer AC Pan to negated horizontal. Only GD
+     * Wheel and GD Z feed determineResolution(), so a Consumer AC Pan element
+     * could never be classified as precise. */
     HID_USAGE_PAGE, HID_PAGE_DESKTOP,
     HID_USAGE, 0x02u,                            /* Mouse */
     HID_COLLECTION, 0x01u,                       /* Application */
@@ -236,11 +259,19 @@ const uint8_t tb710fu_hid_pogo_mouse_descriptor[] = {
     HID_USAGE_PAGE, HID_PAGE_DESKTOP,
     HID_USAGE, DESKTOP_X,
     HID_USAGE, DESKTOP_Y,
-    HID_USAGE, 0x38u,                            /* Wheel */
     0x15u, 0x81u,                                /* Logical Minimum -127 */
     0x25u, 0x7Fu,                                /* Logical Maximum 127 */
     HID_REPORT_SIZE, 8u,
-    HID_REPORT_COUNT, 3u,
+    HID_REPORT_COUNT, 2u,
+    HID_INPUT, 0x06u,                            /* Data, Var, Rel */
+    HID_USAGE, 0x38u,                            /* Wheel (vertical) */
+    HID_USAGE, 0x32u,                            /* Z (horizontal) */
+    0x16u, 0x01u, 0x80u,                         /* Logical Minimum -32767 */
+    0x26u, 0xFFu, 0x7Fu,                         /* Logical Maximum 32767 */
+    0x36u, 0x00u, 0xFCu,                         /* Physical Minimum -1024 */
+    0x46u, 0x00u, 0x04u,                         /* Physical Maximum 1024 */
+    HID_REPORT_SIZE, 16u,
+    HID_REPORT_COUNT, 2u,
     HID_INPUT, 0x06u,                            /* Data, Var, Rel */
     HID_END_COLLECTION,
     HID_END_COLLECTION,
@@ -382,14 +413,22 @@ unsigned tb710fu_hid_pen_report(int in_range, int tip, int barrel1, int barrel2,
     return TB710FU_HID_PEN_BYTES;
 }
 
-unsigned tb710fu_hid_pogo_mouse_report(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel,
+unsigned tb710fu_hid_pogo_mouse_report(uint8_t buttons, int8_t dx, int8_t dy,
+                                       int16_t wheel, int16_t pan,
                                        uint8_t *report, size_t bytes)
 {
     if (!report || bytes < TB710FU_HID_POGO_MOUSE_BYTES) return 0;
+    /* -32768 is representable but outside the declared logical minimum. The
+     * upper bound needs no test: int16_t cannot exceed 32767. */
+    if (wheel < -32767) wheel = -32767;
+    if (pan < -32767) pan = -32767;
     report[0] = buttons & 0x03u;
     report[1] = (uint8_t)dx;
     report[2] = (uint8_t)dy;
-    report[3] = (uint8_t)wheel;
+    report[3] = (uint8_t)((uint16_t)wheel & 0xFFu);
+    report[4] = (uint8_t)((uint16_t)wheel >> 8);
+    report[5] = (uint8_t)((uint16_t)pan & 0xFFu);
+    report[6] = (uint8_t)((uint16_t)pan >> 8);
     return TB710FU_HID_POGO_MOUSE_BYTES;
 }
 
@@ -399,12 +438,148 @@ struct hid_state {
     unsigned report_id;
     unsigned report_size;
     unsigned report_count;
-    unsigned logical_max;
+    int32_t logical_max;
+    int32_t logical_min;
+    int32_t physical_max;
+    int32_t physical_min;
+    unsigned usages[8];         /* Usage items accumulate until a Main item. */
+    unsigned usage_count;
+    unsigned usage_page;
+    unsigned unit_exponent;
     int has_count;
     int has_size;
+    int has_physical;
     int in_collection;
     unsigned bits;
 };
+
+/* HID data values are two's complement; sign extend the declared width. */
+static int32_t hid_signed(unsigned value, unsigned size)
+{
+    switch (size) {
+    case 1u: return (int32_t)(int8_t)value;
+    case 2u: return (int32_t)(int16_t)value;
+    case 4u: return (int32_t)value;
+    default: return 0;
+    }
+}
+
+/* First scroll axis that Apple's determineResolution() can classify.
+ * `valid` is 1 when a Generic Desktop Wheel or Z element was seen; the caller
+ * then evaluates the same formula macOS uses:
+ *     (logicalMax - logicalMin) / (physicalMax - physicalMin), scaled by the
+ *     unit exponent, compared against the 18 << 16 precise-scroll threshold. */
+int tb710fu_hid_scroll_axis(const uint8_t *descriptor, size_t bytes, unsigned report_id,
+                            struct tb710fu_hid_scroll_axis *out)
+{
+    struct hid_state state;
+    size_t offset = 0;
+
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    if (!descriptor || bytes == 0u) return 0;
+    memset(&state, 0, sizeof(state));
+    state.report_id = 0u;
+
+    while (offset < bytes) {
+        const uint8_t prefix = descriptor[offset];
+        unsigned size;
+        unsigned value = 0u;
+        size_t payload;
+
+        if (prefix == 0xFEu) {
+            const unsigned length = offset + 1u < bytes ? descriptor[offset + 1] : 0u;
+            offset += 3u + length;
+            continue;
+        }
+        size = prefix & 0x3u;
+        if (size == 3u) size = 4u;
+        payload = (size_t)size;
+        if (offset + 1u + payload > bytes) return 0;
+        switch (size) {
+        case 1u: value = descriptor[offset + 1u]; break;
+        case 2u: value = (unsigned)descriptor[offset + 1u] |
+                         ((unsigned)descriptor[offset + 2u] << 8); break;
+        case 4u: value = (unsigned)descriptor[offset + 1u] |
+                         ((unsigned)descriptor[offset + 2u] << 8) |
+                         ((unsigned)descriptor[offset + 3u] << 16) |
+                         ((unsigned)descriptor[offset + 4u] << 24); break;
+        default: value = 0u; break;
+        }
+
+        switch (prefix & 0xFCu) {
+        case 0x04u: /* Usage Page */
+            state.usage_page = value;
+            break;
+        case 0x08u: /* Usage */
+            if (state.usage_count < sizeof(state.usages) / sizeof(state.usages[0])) {
+                state.usages[state.usage_count] = value;
+            }
+            state.usage_count++;
+            break;
+        case 0x14u: /* Logical Minimum */
+            state.logical_min = hid_signed(value, size);
+            break;
+        case 0x24u: /* Logical Maximum */
+            state.logical_max = hid_signed(value, size);
+            break;
+        case 0x34u: /* Physical Minimum */
+            state.physical_min = hid_signed(value, size);
+            state.has_physical = 1;
+            break;
+        case 0x44u: /* Physical Maximum */
+            state.physical_max = hid_signed(value, size);
+            state.has_physical = 1;
+            break;
+        case 0x54u: /* Unit Exponent */
+            state.unit_exponent = value & 0x0Fu;
+            break;
+        case 0x74u: /* Report Size */
+            state.report_size = value;
+            state.has_size = 1;
+            break;
+        case 0x94u: /* Report Count */
+            state.report_count = value;
+            state.has_count = 1;
+            break;
+        case 0x80u: { /* Input: bit0 Constant, bit1 Variable, bit2 Relative. */
+            unsigned index;
+
+            if (state.report_id == report_id &&
+                (value & 0x01u) == 0u &&        /* not Constant padding */
+                (value & 0x02u) != 0u &&        /* Variable, not Array */
+                (value & 0x04u) != 0u &&        /* Relative only */
+                state.usage_page == 0x01u &&
+                state.report_size == 16u &&
+                state.report_count >= 1u) {
+                for (index = 0u; index < state.usage_count; ++index) {
+                    if (index >= sizeof(state.usages) / sizeof(state.usages[0])) break;
+                    if (state.usages[index] != 0x38u && state.usages[index] != 0x32u) continue;
+                    if (out->valid) break;
+                    out->valid = 1;
+                    out->usage = state.usages[index];
+                    out->report_size = state.report_size;
+                    out->logical_min = state.logical_min;
+                    out->logical_max = state.logical_max;
+                    out->physical_min = state.physical_min;
+                    out->physical_max = state.physical_max;
+                    out->unit_exponent = state.unit_exponent;
+                }
+            }
+            /* A Main item consumes the pending Usage items. */
+            state.usage_count = 0u;
+            break;
+        }
+        case 0xA0u: /* Collection also consumes them. */
+            state.usage_count = 0u;
+            break;
+        default:
+            break;
+        }
+        offset += 1u + payload;
+    }
+    return out->valid;
+}
 
 unsigned tb710fu_hid_report_bits(const uint8_t *descriptor, size_t bytes, unsigned report_id)
 {
