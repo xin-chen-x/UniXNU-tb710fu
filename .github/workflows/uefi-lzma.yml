@@ -93,6 +93,10 @@ jobs:
       - name: Build LZMA-capable firmware and verify nested modules
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # Intel host: BaseTools/Source/C compiles GenFw/Elf32Convert.c with -Wall
+          # -Werror; Xcode 26.6 clang turns mPhdrBase (set but unused on X64) into
+          # an error. EDK2's header.makefile appends EXTRA_OPTFLAGS after -Werror.
+          EXTRA_OPTFLAGS: ${{ runner.arch == 'X64' && '-Wno-error=unused-but-set-global' || '' }}
         run: python3 tools/ci_firmware.py build --lzma --ram-gib ${{ inputs.ram_gib || '8' }}
       - name: Collect firmware evidence
         if: always()
