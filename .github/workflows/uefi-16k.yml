@@ -1,0 +1,128 @@
+name: TB710FU 16K UEFI (DarwinBoot 28bf7ae + LZMA)
+
+# Builds the standalone community unixnu-tb710uefi platform with the upstream
+# UniXNU framework main's UniXNUPkg and DarwinBoot 28bf7ae (16K layout fixes),
+# plus tools/uefi/0002-darwinboot-lzma-kernel-28bf7ae.patch for the LZMA-packed
+# pl338 16 KiB kernel.  The firmware is built in the runner's temp tree only;
+# this workflow never touches a device or any partition.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: tb710fu-uefi-16k-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FRAMEWORK_COMMIT: 4a9aab78c1f42c1819ad8e994da7743e4ad1e14a
+  DARWINBOOT_COMMIT: 28bf7aead2e1aa5db8433c58db5d3c9bad8bc71d
+  UEFI_REPO_COMMIT: 5accd6b028812c7a7266267c191d0421c2542bed
+  MU_COMMIT: afbb34fc538b63ded6b767e644f800c55313e854
+  LLVM_DIR: clang+llvm-17.0.6-x86_64-linux-gnu-ubuntu-22.04
+  LLVM_URL: https://github.com/llvm/llvm-project/releases/download/llvmorg-17.0.6/clang+llvm-17.0.6-x86_64-linux-gnu-ubuntu-22.04.tar.xz
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  firmware:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ env.FRAMEWORK_COMMIT }}
+          path: .work/framework
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: UniXNU/DarwinBoot
+          ref: ${{ env.DARWINBOOT_COMMIT }}
+          path: .work/darwinboot
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: limingerf/unixnu-tb710uefi
+          ref: ${{ env.UEFI_REPO_COMMIT }}
+          path: .work/uefi-src
+          persist-credentials: false
+
+      - name: Install EDK II host prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential uuid-dev nasm acpica-tools xz-utils
+          curl -fsSL -o /tmp/llvm.tar.xz "$LLVM_URL"
+          tar -xJf /tmp/llvm.tar.xz -C "$HOME"
+          rm -f /tmp/llvm.tar.xz
+          LLVM_BIN="$HOME/$LLVM_DIR/bin"
+          for tool in clang lld-link llvm-lib llvm-objcopy llvm-rc; do
+            test -x "$LLVM_BIN/$tool" || { echo "missing LLVM tool: $LLVM_BIN/$tool" >&2; exit 1; }
+          done
+          "$LLVM_BIN/clang" --version
+
+      - name: Apply TB710FU LZMA patch to DarwinBoot 28bf7ae
+        run: |
+          set -euo pipefail
+          PATCH="$GITHUB_WORKSPACE/tools/uefi/0002-darwinboot-lzma-kernel-28bf7ae.patch"
+          git -C .work/darwinboot rev-parse HEAD | grep -Fx "$DARWINBOOT_COMMIT"
+          git -C .work/darwinboot apply --check "$PATCH"
+          git -C .work/darwinboot apply "$PATCH"
+          grep -n 'ExpandLzmaKernel\|IsLzmaKernel' .work/darwinboot/DarwinBootPkg/Driver/DarwinBoot.c | head
+
+      - name: Build Mu-Silicium based community UEFI
+        run: |
+          set -euo pipefail
+          MU_ROOT="$RUNNER_TEMP/Mu-Silicium"
+          rm -rf "$MU_ROOT"
+          git init -q "$MU_ROOT"
+          git -C "$MU_ROOT" remote add origin https://github.com/Project-Silicium/Mu-Silicium.git
+          git -C "$MU_ROOT" fetch --depth 1 origin "$MU_COMMIT"
+          git -C "$MU_ROOT" checkout --quiet --detach FETCH_HEAD
+          git -C "$MU_ROOT" submodule update --init --recursive --depth 1 -- \
+            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          mkdir -p "$MU_ROOT/Binaries/tb710fu"
+          ln -sfn "$GITHUB_WORKSPACE/.work/framework/package/UniXNUPkg" "$MU_ROOT/UniXNUPkg"
+          ln -sfn "$GITHUB_WORKSPACE/.work/darwinboot/DarwinBootPkg" "$MU_ROOT/DarwinBootPkg"
+          LLVM_BIN="$HOME/$LLVM_DIR/bin"
+          export LLVM_BIN CLANG_BIN="$LLVM_BIN" PYTHON_COMMAND=python3
+          export PATH="$LLVM_BIN:$PATH"
+          set +e
+          MU_ROOT="$MU_ROOT" TB710FU_RAM_GIB=8 BUILD_TYPE=DEBUG JOBS="$(nproc)" \
+            bash .work/uefi-src/Scripts/build.sh 2>&1 | tee .work/uefi-firmware-build.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "build exit=$rc"
+          exit "$rc"
+
+      - name: Verify FD size, modules, 16K and LZMA markers
+        run: |
+          set -euo pipefail
+          python3 tools/verify_tb710fu_uefi.py \
+            .work/uefi-src/Artifacts/SILICIUM_UEFI.fd \
+            --json-out .work/uefi-verify.json
+          sha256sum .work/uefi-src/Artifacts/SILICIUM_UEFI.fd
+
+      - name: Upload FD and verification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tb710fu-uefi-16k-${{ github.run_id }}
+          path: |
+            .work/uefi-src/Artifacts/SILICIUM_UEFI.fd
+            .work/uefi-src/Artifacts/SILICIUM_UEFI.fd.sha256
+            .work/uefi-verify.json
+            .work/uefi-firmware-build.log
+          if-no-files-found: warn
+          retention-days: 3
