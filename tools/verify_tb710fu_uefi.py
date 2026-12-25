@@ -32,13 +32,15 @@ REQUIRED_MODULES = {
     "EnglishDxe": "cd3bafb6-50fb-4fe8-8e4e-ab74d2c1a600",
 }
 
-# DarwinBoot 28bf7ae (f47689c0a0) logs TGran16 and reads the 16K memory floor
-# property; 65b337aa65 aligns the physical load base to 32 MiB.  The wide
-# string is the Print() added by the LZMA patch.
+# DarwinBoot 28bf7ae reads the 16K memory-floor property (f47689c0a0); the
+# wide string is the Print() added by the LZMA patch.  TGran16 is only a
+# DEBUG() log format string and is compiled out by the board's
+# PcdDebugPropertyMask=0/PcdDebugPrintErrorLevel=0, so it is reported for
+# information but is not required to be present in the binary.
 MARKERS = {
-    "TGran16": "TGran16",
-    "darwinboot-memory-floor": "darwinboot-memory-floor",
-    "LZMA kernel hook": "DARWINBOOT: LZMA kernel",
+    "TGran16": ("TGran16", False),
+    "darwinboot-memory-floor": ("darwinboot-memory-floor", True),
+    "LZMA kernel hook": ("DARWINBOOT: LZMA kernel", True),
 }
 
 
@@ -158,12 +160,12 @@ def main():
 
     blobs = [data] + state["decoded"]
     markers = {}
-    for name, text in MARKERS.items():
+    for name, (text, required) in MARKERS.items():
         ascii_hit = text.encode("ascii") in data or any(text.encode("ascii") in b for b in state["decoded"])
         wide_hit = any(text.encode("utf-16-le") in b for b in blobs)
         present = ascii_hit or wide_hit
-        markers[name] = {"text": text, "ascii": ascii_hit, "utf16le": wide_hit, "present": present}
-        if not present:
+        markers[name] = {"text": text, "required": required, "ascii": ascii_hit, "utf16le": wide_hit, "present": present}
+        if required and not present:
             problems.append(f"required marker missing: {name} ({text!r})")
 
     report = {
