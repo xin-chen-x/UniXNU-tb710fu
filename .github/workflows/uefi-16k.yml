@@ -89,6 +89,13 @@ jobs:
           git -C .work/darwinboot apply "$PATCH"
           grep -n 'ExpandLzmaKernel\|IsLzmaKernel' .work/darwinboot/DarwinBootPkg/Driver/DarwinBoot.c | head
 
+      - name: Enable diagnostic framebuffer logs on the UEFI checkout
+        run: |
+          set -euo pipefail
+          python3 tools/uefi/enable_debug_logs.py .work/uefi-src
+          grep -n 'INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe' .work/uefi-src/Platform/Lenovo/tb710fuPkg/Include/DXE.inc
+          grep -n 'PcdDebug' .work/uefi-src/Platform/Lenovo/tb710fuPkg/tb710fu.dsc
+
       - name: Build UniXNU uefi-sheng based community UEFI
         run: |
           set -euo pipefail
