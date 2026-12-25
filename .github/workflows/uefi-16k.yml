@@ -96,15 +96,20 @@ jobs:
           git -C "$MU_ROOT" remote add origin https://github.com/Project-Silicium/Mu-Silicium.git
           git -C "$MU_ROOT" fetch --depth 1 origin "$MU_COMMIT"
           git -C "$MU_ROOT" checkout --quiet --detach FETCH_HEAD
-          git -C "$MU_ROOT" submodule update --init --recursive --depth 1 -- \
+          git -C "$MU_ROOT" submodule update --init --depth 1 -- \
             Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
             Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
           mkdir -p "$MU_ROOT/Binaries/tb710fu"
           ln -sfn "$GITHUB_WORKSPACE/.work/framework/package/UniXNUPkg" "$MU_ROOT/UniXNUPkg"
           ln -sfn "$GITHUB_WORKSPACE/.work/darwinboot/DarwinBootPkg" "$MU_ROOT/DarwinBootPkg"
+          mkdir -p "$MU_ROOT/Conf"
+          for name in target tools_def build_rule; do
+            cp "$MU_ROOT/Mu_Basecore/BaseTools/Conf/$name.template" "$MU_ROOT/Conf/$name.txt"
+          done
           LLVM_BIN="$HOME/$LLVM_DIR/bin"
           export LLVM_BIN CLANG_BIN="$LLVM_BIN" PYTHON_COMMAND=python3
           export PATH="$LLVM_BIN:$PATH"
+          export SOURCE_DATE_EPOCH="$(git -C .work/uefi-src log -1 --format=%ct)"
           set +e
           MU_ROOT="$MU_ROOT" TB710FU_RAM_GIB=8 BUILD_TYPE=DEBUG JOBS="$(nproc)" \
             bash .work/uefi-src/Scripts/build.sh 2>&1 | tee .work/uefi-firmware-build.log
