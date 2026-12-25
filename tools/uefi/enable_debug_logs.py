@@ -3,9 +3,11 @@
 
 This reverses only the diagnostic-silencing parts of community commit
 b6523b4dc on the CI checkout (not in the source repository): uncomment
-GraphicsConsoleDxe, re-enable DEBUG print output, and drop the Null
-SerialPortLib override so Print()/DEBUG reach the screen again while
-bringing up the 16K stack.
+GraphicsConsoleDxe and drop the Null SerialPortLib override so Print()
+reaches the screen again while bringing up the 16K stack.  DEBUG output
+stays off (ErrorLevel 0) and only ASSERT is enabled so the exception dump
+starts at the top of the screen with all X registers and does not scroll
+away earlier Print() stage messages.
 """
 import sys
 from pathlib import Path
@@ -25,11 +27,11 @@ def main():
     replacements = [
         (
             "gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x00000000",
-            "gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000000",
+            "gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x00000000",
         ),
         (
             "gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x00",
-            "gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x07",
+            "gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x03",
         ),
         (
             "  SerialPortLib|MdePkg/Library/BaseSerialPortLibNull/BaseSerialPortLibNull.inf\n",
