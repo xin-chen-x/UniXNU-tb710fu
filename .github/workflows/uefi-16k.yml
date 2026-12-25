@@ -137,10 +137,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/verify_tb710fu_uefi.py \
-            .work/uefi-src/Artifacts/SILICIUM_UEFI.fd \
+            .work/uefi-src/Artifacts/12gb/SILICIUM_UEFI.fd \
             --ram-gib 12 \
             --json-out .work/uefi-verify.json
-          sha256sum .work/uefi-src/Artifacts/SILICIUM_UEFI.fd
+          sha256sum .work/uefi-src/Artifacts/12gb/SILICIUM_UEFI.fd
 
       - name: Archive EDK II link maps for crash symbolication
         run: |
@@ -156,8 +156,8 @@ jobs:
         with:
           name: tb710fu-uefi-16k-${{ github.run_id }}
           path: |
-            .work/uefi-src/Artifacts/SILICIUM_UEFI.fd
-            .work/uefi-src/Artifacts/SILICIUM_UEFI.fd.sha256
+            .work/uefi-src/Artifacts/12gb/SILICIUM_UEFI.fd
+            .work/uefi-src/Artifacts/12gb/SILICIUM_UEFI.fd.sha256
             .work/uefi-verify.json
             .work/uefi-firmware-build.log
             .work/uefi-maps.tar.gz
