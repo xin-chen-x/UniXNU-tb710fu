@@ -108,6 +108,11 @@ jobs:
           for name in target tools_def build_rule; do
             cp "$MU_ROOT/Mu_Basecore/BaseTools/Conf/$name.template" "$MU_ROOT/Conf/$name.txt"
           done
+          make -C "$MU_ROOT/Mu_Basecore/BaseTools/Source/C" -j"$(nproc)" \
+            > .work/uefi-basetools-build.log 2>&1 || {
+              tail -60 .work/uefi-basetools-build.log
+              exit 1
+            }
           LLVM_BIN="$HOME/$LLVM_DIR/bin"
           export LLVM_BIN CLANG_BIN="$LLVM_BIN" PYTHON_COMMAND=python3
           export PATH="$LLVM_BIN:$PATH"
