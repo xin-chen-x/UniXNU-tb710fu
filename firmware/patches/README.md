@@ -13,11 +13,21 @@ Use `NNNN-target-description.patch` names. The target selects the checkout.
 | --- | --- | --- | --- |
 | `unixnu` | UniXNU | 0003 adds Tools, 0005 skips the second menu | All |
 | `simplefb` | uefi-sheng | 0001 validates the framebuffer | All |
-| `darwinboot` | UniXNU/drivers/DarwinBoot | 0002 adds LZMA, 0004 marks handoff stages | LZMA |
+| `darwinboot` | UniXNU/drivers/DarwinBoot | 0002 adds LZMA, 0004 marks handoff stages, 0006 raises the window bound to 16 GiB | LZMA |
 
 The build rechecks each group before applying it and records the names,
 targets and SHA-256 digests in `firmware-result.json`. Update the routing
 test when the series changes.
+
+## DarwinBoot window bound (0006)
+
+The pinned DarwinBoot validates `/chosen/darwinboot-memory-size` with
+`DarwinWindowSizeValid()`, which caps the window at 8 GiB. The 12 GiB TB710FU
+profile asks for a 10 GiB window (`0x280000000`) starting at `0x880000000`, so
+the loader can cover the high-bank gaps with the excluded-range table and leave
+the low bank to the outside-memory adoption path. 0006 raises the bound to
+16 GiB (`0x400000000`), the value upstream main carries since
+`UniXNU/DarwinBoot@1b49280213c0`. Nothing else in the loader changes.
 
 ## SimpleFb
 

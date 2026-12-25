@@ -11,10 +11,21 @@ name: TB710FU LZMA-kernel and log viewer
 # The LZMA path reached XNU on hardware; the new read-only log viewer is unverified.
 on:
   workflow_dispatch:
+    inputs:
+      ram_gib:
+        description: TB710FU RAM profile (12 = high-bank RAM_High 9 GiB + 10 GiB DarwinBoot window)
+        type: choice
+        options: ['12', '8']
+        default: '8'
+      runner:
+        description: Hosted macOS runner; intel when arm64 capacity is short
+        type: choice
+        options: [macos-26, macos-26-intel]
+        default: macos-26
 permissions:
   contents: read
 concurrency:
-  group: tb710fu-uefi-lzma-cloud
+  group: tb710fu-uefi-lzma-cloud-${{ inputs.ram_gib || '8' }}
   cancel-in-progress: false
 env:
   HOMEBREW_NO_AUTO_UPDATE: 1
@@ -25,7 +36,7 @@ defaults:
     shell: bash
 jobs:
   firmware:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -47,7 +58,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Check firmware patches against pinned sources
-        run: python3 tools/ci_firmware.py check-patches --lzma
+        run: python3 tools/ci_firmware.py check-patches --lzma --ram-gib ${{ inputs.ram_gib || '8' }}
       - name: Install official CLANGPDB host tools
         run: |
           set -euo pipefail
@@ -57,14 +68,14 @@ jobs:
       - name: Build LZMA-capable firmware and verify nested modules
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 tools/ci_firmware.py build --lzma
+        run: python3 tools/ci_firmware.py build --lzma --ram-gib ${{ inputs.ram_gib || '8' }}
       - name: Collect firmware evidence
         if: always()
-        run: python3 tools/ci_firmware.py collect
+        run: python3 tools/ci_firmware.py collect --ram-gib ${{ inputs.ram_gib || '8' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: tb710fu-uefi-lzma-${{ github.run_id }}
+          name: tb710fu-uefi-lzma-${{ inputs.ram_gib || '8' }}gb-${{ github.run_id }}
           path: .work/firmware-artifacts/
           if-no-files-found: error
           retention-days: 3

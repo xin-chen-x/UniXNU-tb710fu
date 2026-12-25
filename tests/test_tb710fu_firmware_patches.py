@@ -39,14 +39,14 @@ class FirmwarePatchTests(unittest.TestCase):
                     groups[argv[2]] = [p.name[:4] for p in argv[6:]]
                 expected = {source: ['0003', '0005'], uefi: ['0001']}
                 if '--lzma' in flags:
-                    expected[darwin] = ['0002', '0004']
+                    expected[darwin] = ['0002', '0004', '0006']
                     prepare.assert_called_once()
                 else:
                     prepare.assert_not_called()
                 self.assertEqual(groups, expected)
 
     def test_unrecognized_target_fails(self):
-        (self.directory / '0006-other-unixnu-menu-tools.patch').touch()
+        (self.directory / '0007-other-unixnu-menu-tools.patch').touch()
         with self.assertRaisesRegex(SystemExit, 'Unrouted firmware patch'):
             firmware.firmware_patches(self.directory)
 

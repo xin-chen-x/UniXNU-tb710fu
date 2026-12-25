@@ -42,12 +42,15 @@ def main():
     for left, right in zip(ordered, ordered[1:]):
         require(left['base'] + left['size'] <= right['base'], 'Overlapping map regions: ' + left['name'] + '/' + right['name'])
     by_name = {r['name']: r for r in regions}
+    # The 12 GiB board's RAM_High is the whole 9 GiB high-bank run
+    # 0x8C0000000..0xB00000000; the 8 GiB board keeps the 5 GiB row.
+    ram_high_length = {8: 0x140000000, 12: 0x240000000}[args.ram_gib]
     expected = {
         'FD_Reserved': (0xA7000000, 0x100000),
         'UEFI_FD': (0xA7100000, 0x300000),
         'Display_Demura': (0xA3600000, 0x2B00000),
         'Display_Reserved': (0xD5100000, 0x2B00000),
-        'RAM_High': (0x8C0000000, 0x140000000),
+        'RAM_High': (0x8C0000000, ram_high_length),
     }
     for name, pair in expected.items():
         require((by_name[name]['base'], by_name[name]['size']) == pair, 'Critical region changed: ' + name)

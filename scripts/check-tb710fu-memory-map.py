@@ -3,7 +3,8 @@
 
 --capture validates source descriptor bounds against one phase1
 protected.json. This is distinct from the stricter two-DTS and ADT window
-proof. Neither mode relaxes the 8 GiB DarwinBoot window limit.
+proof. The window limit follows DarwinBoot's WindowSize.h: 16 GiB since
+firmware patch 0006 (upstream main), 8 GiB on the pinned loader.
 
 Usage (defaults find the clean tree next to this repository):
 
@@ -38,7 +39,7 @@ PAGE = 0x1000
 TWIG = 0x200000                 # DarwinBoot Block and XNU ARM_TT_TWIG (4 KiB granule)
 KERNEL_TEXT_OFFSET = 0x4000     # prelinked kernel __TEXT vmaddr low 21 bits
 MIN_WINDOW = 0x10000000         # devicetree.py: 256 MiB
-MAX_WINDOW = 0x200000000        # devicetree.py: 8 GiB
+MAX_WINDOW = 0x400000000        # DarwinBoot WindowSize.h after 0006: 16 GiB
 
 OWNERS = (
     ('HYP/TZ', ('gunyah', 'cpusys', 'hyp')),
@@ -385,7 +386,7 @@ def check_capture(path: Path, table: Path, ram_gib: int) -> dict:
             raise ValueError(f'{row.name} outside RAM, unaligned or overlapping another descriptor/reservation')
     high = next(row for row in conv if row.name == 'RAM_High')
     if high.size > 5 << 30:
-        if ram_gib != 12 or high.start != 0x8C0000000 or high.end != 0xAEF600000:
+        if ram_gib != 12 or high.start != 0x8C0000000 or high.end != 0xB00000000:
             raise ValueError('Unexpected expanded RAM_High')
         for line in data['iomem_reserved']:
             match = re.fullmatch(r'\s*([0-9a-fA-F]+)-([0-9a-fA-F]+) : reserved', line)
@@ -414,6 +415,8 @@ def main() -> int:
                         default=here / 'firmware/overlay/Platforms/Lenovo/tb710fuPkg/Library/MemoryMapLib/MemoryMapLib.c')
     parser.add_argument('--adt', type=Path, help='optional built kernel.macho.adt')
     parser.add_argument('--allow-smaller', action='store_true', help='do not require the window to be the largest free run')
+    parser.add_argument('--window', help='explicit window BASE:SIZE (e.g. 0x880000000:0x280000000) for a '
+                                          'span design over several runs; skips the largest-run derivation')
     args = parser.parse_args()
     if args.capture:
         if args.adt or args.live_dts or args.twrp_dts or args.allow_smaller:
@@ -503,7 +506,18 @@ def main() -> int:
     size = int(str(adt_options['owned_memory_size']), 0)
     slots = int(str(adt_options.get('owned_memory_excluded_ranges', '0')), 0)
 
-    if largest is not None:
+    explicit = None
+    if args.window:
+        try:
+            base_text, size_text = args.window.split(':', 1)
+            explicit = (int(base_text, 0), int(size_text, 0))
+        except ValueError:
+            parser.error('--window expects BASE:SIZE')
+    if explicit is not None:
+        base, size = explicit
+        check('explicit window BASE:SIZE is used for a span over several runs', True,
+              f'{base:#x} + {size:#x}', info=True)
+    elif largest is not None:
         base = largest.start
         check('board.toml size is the largest contiguous free run' if not args.allow_smaller
               else 'board.toml size does not exceed the largest contiguous free run',
@@ -520,12 +534,12 @@ def main() -> int:
         adt_dram = int.from_bytes(chosen.get('dram-size', b'\0' * 8), 'little')
         adt_window = int.from_bytes(chosen.get('darwinboot-memory-size', b'\0' * 8), 'little')
         adt_slots = len(chosen.get('darwinboot-memory-excluded', b'')) // 16
-        check('built ADT darwinboot-memory-size equals board.toml', adt_window == size,
-              f'ADT {adt_window:#x} board {size:#x}')
+        check('built ADT darwinboot-memory-size equals the chosen window', adt_window == size,
+              f'ADT {adt_window:#x} chosen {size:#x}')
         check('built ADT darwinboot-memory-excluded has enough slots', adt_slots >= slots,
               f'ADT {adt_slots} slots, board {slots}')
-        check('built ADT dram-base equals the proven run start', adt_base == base,
-              f'ADT {adt_base:#x} proven {base:#x}')
+        check('built ADT dram-base equals the DDR range base', adt_base == banks[0].start,
+              f'ADT {adt_base:#x} DDR {banks[0].start:#x}')
         check('built ADT dram-size covers the chosen span', adt_dram >= size,
               f'ADT {adt_dram:#x} span {size:#x}')
         if adt_window != size or adt_base != base:
@@ -602,15 +616,21 @@ def main() -> int:
 
     conv = [s for s in uefi if s.owner == 'Conv']
     covered = sum(max(0, min(span.end, s.end) - max(span.start, s.start)) for s in conv)
-    check('(b/coverage) UEFI conventional memory covers the whole window', covered >= span.size,
-          f'{mib(covered)} of {mib(span.size)} conventional')
+    if explicit is not None:
+        # A span over several runs deliberately covers gaps; the excluded-range
+        # table below must account for every non-usable byte.
+        check('(b/coverage) window may contain excluded holes (explicit span design)', covered <= span.size,
+              f'{mib(covered)} of {mib(span.size)} conventional')
+    else:
+        check('(b/coverage) UEFI conventional memory covers the whole window', covered >= span.size,
+              f'{mib(covered)} of {mib(span.size)} conventional')
 
     # --- proof c: alignment, budgets, excluded-table capacity ------------------
     check('(c) base is 4 KiB and 2 MiB aligned', span.start % PAGE == 0 and span.start % TWIG == 0,
           f'{span.start:#x}')
     check('(c) size is 4 KiB and 2 MiB aligned', span.size % PAGE == 0 and span.size % TWIG == 0,
           f'{span.size:#x}')
-    check('(c) size is 256 MiB..8 GiB (devicetree.py contract)',
+    check('(c) size is 256 MiB..16 GiB (DarwinBoot WindowSize contract)',
           MIN_WINDOW <= span.size <= MAX_WINDOW, f'{mib(span.size)}')
     loader_start = ((span.start + TWIG - 1) & ~(TWIG - 1)) + KERNEL_TEXT_OFFSET
     check('(c) DarwinBoot places the prelinked kernel on a 2 MiB block + 0x4000 offset',

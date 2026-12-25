@@ -4,7 +4,11 @@ import re
 import struct
 import uuid
 
+# High-bank conventional runs. The 12 GiB board's RAM_High is the whole 9 GiB
+# run 0x8C0000000..0xB00000000 (the installed UEFI already reports it); the
+# 8 GiB board keeps the qualified 5 GiB row.
 MID_LENGTHS = {8: (0x2FB00000, 0x09F00000), 12: (0x2F900000, 0x07F00000)}
+HIGH_LENGTHS = {8: 0x140000000, 12: 0x240000000}
 ROW = re.compile(r'\{"([^"]+)",\s*(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+)\}')
 GUID = uuid.UUID('ee4e5898-3914-4259-9d6e-dc7bd79403cf').bytes_le
 
@@ -40,9 +44,15 @@ def map_source(path, ram_gib):
     alt, branch, rest = variant.partition('#elif TB710FU_RAM_GIB == 8\n')
     default, error, tail = rest.partition('#else\n')
     _, end, after = tail.partition('#endif\n')
-    if not (marker and branch and error and end and alt.strip() == '#include "Mid12.inc"'):
+    if not (marker and branch and error and end):
         raise ValueError('Unexpected memory table selector')
-    mid = path.with_name('Mid12.inc').read_text(encoding='utf-8') if ram_gib == 12 else default
+    if ram_gib == 12:
+        # The 12 GiB branch is the Mid12 include plus the 9 GiB RAM_High row.
+        if alt.count('#include "Mid12.inc"') != 1:
+            raise ValueError('Unexpected memory table selector')
+        mid = alt.replace('#include "Mid12.inc"', path.with_name('Mid12.inc').read_text(encoding='utf-8'))
+    else:
+        mid = default
     text = before + mid + '\n' + after
     rows = ROW.findall(text)
     if len(rows) != text.count('{"') or len({row[0] for row in rows}) != len(rows):
@@ -50,7 +60,7 @@ def map_source(path, ram_gib):
     regions = {k: (int(a, 16), int(n, 16), *attrs) for k, a, n, *attrs in rows}
     mid0, mid1 = MID_LENGTHS[ram_gib]
     for key, start, length in (('RAM_Mid0', 0x880000000, mid0), ('RAM_Mid1', 0x8B0000000, mid1),
-                               ('RAM_High', 0x8C0000000, 0x140000000)):
+                               ('RAM_High', 0x8C0000000, HIGH_LENGTHS[ram_gib])):
         if regions.get(key) != (start, length, 'AddMem', 'SYS_MEM', 'SYS_MEM_CAP', 'Conv', 'WRITE_BACK_XN'):
             raise ValueError(f'{key} differs from the {ram_gib} GiB profile')
     return text

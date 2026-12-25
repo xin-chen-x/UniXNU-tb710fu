@@ -46,14 +46,21 @@ gMemoryDescriptor[] = {
   {"RAM_Low3",            0xE1BB0000, 0x11C50000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
 #if TB710FU_RAM_GIB == 12
 #include "Mid12.inc"
+  // 12 GiB: the high bank is conventional from 0x8C0000000 through 0xB00000000
+  // (9 GiB). This matches what the installed UEFI already reports on hardware:
+  // an 8 GiB DarwinBoot window at 0x8C004000 managed every page with no
+  // exclusion, and the loader listed free memory up to 0xB00000000. Keeping the
+  // old 5 GiB row here would hide the top 4 GiB from a rebuilt boot_b.
+  {"RAM_High",            0x8C0000000, 0x240000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
 #elif TB710FU_RAM_GIB == 8
   {"RAM_Mid0",            0x880000000, 0x2FB00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK_XN},
   {"RAM_Mid1",            0x8B0000000, 0x09F00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK_XN},
+  // First 12 GiB revision deliberately keeps the qualified 5 GiB high descriptor
+  // for the 8 GiB board; the 12 GiB profile above carries the whole 9 GiB run.
+  {"RAM_High",            0x8C0000000, 0x140000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
 #else
 #error "Select TB710FU_RAM_GIB=8 or 12 in the board DSC"
 #endif
-  // First 12 GiB revision deliberately keeps the qualified 5 GiB high descriptor.
-  {"RAM_High",            0x8C0000000, 0x140000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
 
   // Other Memory Regions
   {"IMEM_Base",           0x14680000, 0x0002A000, NoHob,  MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},

@@ -1,0 +1,33 @@
+Subject: [PATCH] DarwinBoot: accept a DarwinBoot window above 8 GiB
+
+Source: UniXNU/DarwinBoot@5243c68ec332a227fe3680cd5da6d5a0e127035c, WindowSize.h.
+
+The pinned DarwinBoot validates /chosen/darwinboot-memory-size with
+DarwinWindowSizeValid(), which caps the window at 8 GiB (0x200000000). A 12 GiB
+TB710FU needs a 10 GiB window (0x280000000) that starts at the bottom of the
+high bank (0x880000000) and spans its two mid runs, so the loader can cover the
+gaps with the excluded-range table and leave the low bank to the outside-memory
+adoption path. With the old bound the property fails validation and the loader
+stops with EFI_COMPROMISED_DATA before anything is drawn.
+
+Upstream main raised the same bound to 16 GiB (0x400000000) in commit
+1b49280213c0 ("DarwinBoot: Support dynamic high-bank windows, relocated HOBs,
+and safe outside reclaim"); this change mirrors that one line for the pinned
+commit. Everything else stays as pinned: the window is still chosen by
+DarwinWindowStart from the UEFI map, the head still has to fit one conventional
+run (DARWIN_WINDOW_RESERVE = max(Size/64, 32 MiB)), and the excluded and outside
+tables already exist in this revision. No device state, kernel or firmware
+memory map is changed here.
+
+diff --git a/DarwinBootPkg/Driver/WindowSize.h b/DarwinBootPkg/Driver/WindowSize.h
+index 055549a..7e722e3 100644
+--- a/DarwinBootPkg/Driver/WindowSize.h
++++ b/DarwinBootPkg/Driver/WindowSize.h
+@@ -4,6 +4,6 @@
+ // Allocation still requires one real conventional-memory run. This is a
+ // parser bound, never a declaration of available RAM or an allocation fallback.
+ static inline int DarwinWindowSizeValid(unsigned long long size) {
+-  return size >= 0x10000000ULL && size <= 0x200000000ULL && !(size & 0x1fffffULL);
++  return size >= 0x10000000ULL && size <= 0x400000000ULL && !(size & 0x1fffffULL);
+ }
+ #endif
