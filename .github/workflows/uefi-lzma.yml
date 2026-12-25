@@ -62,7 +62,32 @@ jobs:
       - name: Install official CLANGPDB host tools
         run: |
           set -euo pipefail
-          brew install llvm lld mtools dtc nasm acpica
+          if [ "$(uname -m)" = x86_64 ]; then
+            # Homebrew has no Intel macOS 26 bottles for llvm/lld/dtc and would build
+            # LLVM from source for hours. conda-forge ships the same LLVM 23 line
+            # prebuilt for osx-64; expose it where `brew --prefix llvm|lld` and the
+            # scripts look (keg-only, so Apple clang stays first on PATH). Same recipe
+            # as macos-kernel.yml.
+            MM="$RUNNER_TEMP/micromamba"
+            curl -fsSL https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-osx-64 -o "$MM"
+            chmod +x "$MM"
+            TC="$RUNNER_TEMP/llvm-osx64"
+            "$MM" create -y -q -r "$RUNNER_TEMP/mamba" -p "$TC" -c conda-forge --override-channels \
+              clang=23.1.7 lld=23.1.7 llvm-tools=23.1.7 dtc
+            OPT="$(brew --prefix)/opt"
+            mkdir -p "$OPT"
+            ln -sfn "$TC" "$OPT/llvm"
+            ln -sfn "$TC" "$OPT/lld"
+            printf '#!/bin/sh\nexec "%s/bin/dtc" "$@"\n' "$TC" > "$(brew --prefix)/bin/dtc"
+            chmod +x "$(brew --prefix)/bin/dtc"
+            test "$(brew --prefix llvm)" = "$OPT/llvm"
+            "$TC/bin/clang" --version
+            "$TC/bin/ld.lld" --version
+            dtc --version
+            brew install mtools nasm acpica
+          else
+            brew install llvm lld mtools dtc nasm acpica
+          fi
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
       - name: Build LZMA-capable firmware and verify nested modules
