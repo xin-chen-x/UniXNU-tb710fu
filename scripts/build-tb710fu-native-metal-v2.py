@@ -77,6 +77,7 @@ DEVICE_NATIVE_METAL_PATCHES = (
     "patches/native-metal/0051-respect-readonly-blit-targets.patch",
     "patches/native-metal/0052-host-mapped-linear-blits.patch",
     "patches/native-metal/0053-bound-bc-blits-to-selected-mip.patch",
+    "patches/native-metal/0058-protected-iosurface-id-import.patch",
 )
 
 DEVICE_MESA_COMPILER_PATCHES = (

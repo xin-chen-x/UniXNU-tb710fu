@@ -432,7 +432,103 @@ Fn legacyFamilyFunction(uintptr_t fixtureAddress)
         ptrauth_sign_unauthenticated(reinterpret_cast<void *>(address),
                                      ptrauth_key_function_pointer, 0));
 }
+
+/* 26C5035r IOSurfaceRoot::lookupSurface(unsigned int, task *) fixture addresses
+ * (verified against prelinked 26C5035r kernelcache). Used by NativeAdrenoMemory
+ * to import protected/non-CPU-mappable IOSurfaces (e.g. WindowServer DRM/privacy
+ * swapchain surfaces where IOSurfaceGetBaseAddress() returns NULL) directly from
+ * their kernel IOMemoryDescriptor without breaking task isolation. */
+constexpr uintptr_t kIoSurfaceRootMetaClassFixture = 0xfffffe000cc75990ull;
+constexpr uintptr_t kIoSurfaceMetaClassFixture = 0xfffffe000cc75818ull;
+constexpr uintptr_t kIoSurfaceRootLookupFixture = 0xfffffe000aef3e80ull;
+
+bool gIoSurfaceLookupProbed;
+bool gIoSurfaceLookupReady;
+IOService *gIoSurfaceRootService;
+using IoSurfaceRootLookupFn = OSObject *(*)(IOService *, uint32_t, void *);
+IoSurfaceRootLookupFn gIoSurfaceRootLookupFn;
+bool gIoSurfaceLookupHitLogged;
+
+bool ioSurfaceLookupPrepare(void)
+{
+    if (gIoSurfaceLookupProbed) {
+        return gIoSurfaceLookupReady;
+    }
+    const OSMetaClass *rootMeta = ioavMetaClass("IOSurfaceRoot");
+    const OSMetaClass *surfMeta = ioavMetaClass("IOSurface");
+    if (!rootMeta || !surfMeta) {
+        return false;
+    }
+    uintptr_t rootAddr = (uintptr_t)rootMeta;
+    uintptr_t surfAddr = (uintptr_t)surfMeta;
+    if (!ioavCanonical(rootAddr) || !ioavCanonical(surfAddr)) {
+        gIoSurfaceLookupProbed = true;
+        return false;
+    }
+    uintptr_t rootSlide = rootAddr - kIoSurfaceRootMetaClassFixture;
+    uintptr_t surfSlide = surfAddr - kIoSurfaceMetaClassFixture;
+    if (rootSlide != surfSlide || (rootSlide & 0x3fffull) != 0 ||
+        rootSlide > 0x100000000000ull) {
+        printf("TB710FU GopDisplay: IOSurface slide mismatch %llx/%llx\n",
+               (unsigned long long)rootSlide, (unsigned long long)surfSlide);
+        gIoSurfaceLookupProbed = true;
+        return false;
+    }
+    uintptr_t lookupAddr = kIoSurfaceRootLookupFixture + rootSlide;
+    if (!ioavTextLooksLive(lookupAddr)) {
+        printf("TB710FU GopDisplay: IOSurfaceRoot::lookupSurface prologue mismatch at %llx\n",
+               (unsigned long long)lookupAddr);
+        gIoSurfaceLookupProbed = true;
+        return false;
+    }
+    OSDictionary *matching = IOService::serviceMatching("IOSurfaceRoot");
+    IOService *rootService = nullptr;
+    if (matching) {
+        rootService = IOService::waitForMatchingService(matching, 0);
+        matching->release();
+    }
+    if (!rootService) {
+        return false;
+    }
+    gIoSurfaceRootService = rootService;
+    gIoSurfaceRootLookupFn = reinterpret_cast<IoSurfaceRootLookupFn>(
+        ptrauth_sign_unauthenticated(reinterpret_cast<void *>(lookupAddr),
+                                     ptrauth_key_function_pointer, 0));
+    gIoSurfaceLookupReady = true;
+    gIoSurfaceLookupProbed = true;
+    printf("TB710FU GopDisplay: IOSurfaceRoot lookup live (root=%p slide=%llx)\n",
+           (void *)gIoSurfaceRootService, (unsigned long long)rootSlide);
+    return true;
+}
 }  // namespace
+
+extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *surface);
+
+extern "C" IOMemoryDescriptor *tb710fu_lookup_iosurface_descriptor(uint32_t surface_id, void *task)
+{
+    if (!surface_id || !task) {
+        return nullptr;
+    }
+    if (!ioSurfaceLookupPrepare() || !gIoSurfaceRootService || !gIoSurfaceRootLookupFn) {
+        return nullptr;
+    }
+    OSObject *surface = gIoSurfaceRootLookupFn(gIoSurfaceRootService, surface_id, task);
+    if (!surface) {
+        return nullptr;
+    }
+    IOMemoryDescriptor *rawDesc = native_legacy_surface_descriptor(surface);
+    IOMemoryDescriptor *desc = rawDesc ? OSDynamicCast(IOMemoryDescriptor, rawDesc) : nullptr;
+    if (desc) {
+        desc->retain();
+        if (!gIoSurfaceLookupHitLogged) {
+            gIoSurfaceLookupHitLogged = true;
+            printf("TB710FU GopDisplay: protected IOSurface ID import active (sid=%u len=%llu)\n",
+                   surface_id, (unsigned long long)desc->getLength());
+        }
+    }
+    surface->release();
+    return desc;
+}
 
 /* Swap lifecycle counters owned by the generated NativeLegacyDisplay object.
  * extern "C" at file scope, because the definitions are extern "C" globals in
