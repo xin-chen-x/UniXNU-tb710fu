@@ -114,7 +114,8 @@ jobs:
               exit 1
             }
           LLVM_BIN="$HOME/$LLVM_DIR/bin"
-          export LLVM_BIN CLANG_BIN="$LLVM_BIN" PYTHON_COMMAND=python3
+          # EDK II concatenates CLANG_BIN directly with the tool name.
+          export LLVM_BIN CLANG_BIN="$LLVM_BIN/" PYTHON_COMMAND=python3
           export PATH="$LLVM_BIN:$PATH"
           export SOURCE_DATE_EPOCH="$(git -C .work/uefi-src log -1 --format=%ct)"
           set +e
