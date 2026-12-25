@@ -98,7 +98,7 @@ jobs:
           git -C "$MU_ROOT" remote add origin https://github.com/UniXNU/uefi-sheng.git
           git -C "$MU_ROOT" fetch --depth 1 origin "$MU_COMMIT"
           git -C "$MU_ROOT" checkout --quiet --detach FETCH_HEAD
-          git -C "$MU_ROOT" submodule update --init --depth 1 -- \
+          git -C "$MU_ROOT" submodule update --init --recursive --depth 1 -- \
             Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
             Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
           mkdir -p "$MU_ROOT/Binaries/tb710fu"
