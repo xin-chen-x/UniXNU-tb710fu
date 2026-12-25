@@ -133,7 +133,7 @@ jobs:
         id: cache-key
         run: python3 tools/ci_cache.py key --github-output "$GITHUB_OUTPUT"
       - name: Initialize the pinned UFS and Adreno740 interface submodules
-        run: git -C .work/UniXNU submodule update --init --depth 1 -- kits/VerifiedRoot drivers/VirtioMmioBlock drivers/RamBlock drivers/AppleKeyStoreState drivers/SoftwareAES drivers/GopFramebuffer drivers/Adreno740 drivers/AdrenoMetal kits/ArmSmmu4K kits/AdrenoFirmware kits/AdrenoPM4
+        run: git -C .work/UniXNU submodule update --init --depth 1 -- kits/VerifiedRoot drivers/VirtioMmioBlock drivers/RamBlock drivers/AppleKeyStoreState drivers/SoftwareAES drivers/GopFramebuffer drivers/Adreno740 drivers/AdrenoMetal kits/ArmSmmu4K kits/AdrenoFirmware kits/AdrenoPM4 kits/XnuPrelink
       - name: Checkout the locked XnuPrelink revision
         run: |
           set -euo pipefail
