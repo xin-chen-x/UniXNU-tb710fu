@@ -138,9 +138,40 @@ def has_marker(blobs, text):
     return any(ascii_text in blob or wide_text in blob for blob in blobs)
 
 
+# Expected (base, length) tuples for RAM_Mid0, RAM_Mid1, RAM_High in MemoryMapLib.
+RAM_PROFILES = {
+    8: (
+        (0x880000000, 0x2FB00000),
+        (0x8B0000000, 0x09F00000),
+        (0x8C0000000, 0x140000000),
+    ),
+    12: (
+        (0x880000000, 0x2F900000),
+        (0x8B0000000, 0x07F00000),
+        (0x8C0000000, 0x22F600000),
+    ),
+}
+
+
+def check_ram_profile(data, ram_gib):
+    expected = RAM_PROFILES[ram_gib]
+    anchor = struct.pack("<QQ", *expected[0])
+    idx = data.find(anchor)
+    if idx < 0:
+        return False, f"RAM_Mid0 descriptor for {ram_gib} GiB not found"
+    actual = []
+    for i in range(3):
+        base, length = struct.unpack_from("<QQ", data, idx + i * 0x48)
+        actual.append((base, length))
+    if tuple(actual) != expected:
+        return False, f"RAM profile mismatch for {ram_gib} GiB: got {actual}, expected {list(expected)}"
+    return True, None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fd", type=Path)
+    parser.add_argument("--ram-gib", type=int, choices=sorted(RAM_PROFILES))
     parser.add_argument("--json-out", type=Path)
     args = parser.parse_args()
 
@@ -148,6 +179,13 @@ def main():
     problems = []
     if len(data) != FD_BYTES:
         problems.append(f"FD size {len(data):#x}, expected {FD_BYTES:#x}")
+
+    ram_profile = None
+    if args.ram_gib is not None:
+        ok_ram, err = check_ram_profile(data, args.ram_gib)
+        ram_profile = {"expected_gib": args.ram_gib, "ok": ok_ram, "error": err}
+        if not ok_ram:
+            problems.append(err)
 
     state = inspect(data)
     files = state["files"]
@@ -176,6 +214,7 @@ def main():
         "sha256": hashlib.sha256(data).hexdigest(),
         "required_modules": modules,
         "markers": markers,
+        "ram_profile": ram_profile,
         "volumes": list(state["volumes"].values()),
         "decoded_sections": len(state["decoded"]),
         "decoded_bytes": sum(len(b) for b in state["decoded"]),

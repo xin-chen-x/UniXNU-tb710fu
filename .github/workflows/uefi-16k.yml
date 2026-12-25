@@ -126,7 +126,7 @@ jobs:
           export PATH="$LLVM_BIN:$PATH"
           export SOURCE_DATE_EPOCH="$(git -C .work/uefi-src log -1 --format=%ct)"
           set +e
-          MU_ROOT="$MU_ROOT" TB710FU_RAM_GIB=8 BUILD_TYPE=DEBUG JOBS="$(nproc)" \
+          MU_ROOT="$MU_ROOT" TB710FU_RAM_GIB=12 BUILD_TYPE=DEBUG JOBS="$(nproc)" \
             bash .work/uefi-src/Scripts/build.sh 2>&1 | tee .work/uefi-firmware-build.log
           rc=${PIPESTATUS[0]}
           set -e
@@ -138,6 +138,7 @@ jobs:
           set -euo pipefail
           python3 tools/verify_tb710fu_uefi.py \
             .work/uefi-src/Artifacts/SILICIUM_UEFI.fd \
+            --ram-gib 12 \
             --json-out .work/uefi-verify.json
           sha256sum .work/uefi-src/Artifacts/SILICIUM_UEFI.fd
 
