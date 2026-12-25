@@ -7,6 +7,13 @@ name: TB710FU 16K UEFI (DarwinBoot 28bf7ae + LZMA)
 # this workflow never touches a device or any partition.
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - exp/pl339-uefi-darwinboot-16k
+    paths:
+      - '.github/workflows/uefi-16k.yml'
+      - 'tools/uefi/**'
+      - 'tools/verify_tb710fu_uefi.py'
 
 permissions:
   contents: read
