@@ -37,8 +37,17 @@ def main():
     signature_size = struct.unpack_from('<I', data, 1580)[0]
     signature_offset = (4096 + kernel_size + 4095) // 4096 * 4096
     signature = data[signature_offset:signature_offset + signature_size]
-    if len(signature) != signature_size or any(signature):
-        raise SystemExit('Refuse to preserve a stale non-empty GKI signature')
+    if len(signature) != signature_size or signature_size % 4096:
+        raise SystemExit('Unexpected GKI signature slot')
+    # The RC1 carrier fills this slot with an AVB0 vbmeta (the GKI boot
+    # signature) that signs the old kernel payload. Once the FD is replaced the
+    # signature is stale, so it is dropped and the slot goes back to the
+    # zero-filled form mkbootimg emits for v4. avbtool 1.3.0 in the RC1 bundle
+    # cannot regenerate a boot signature; the vbmeta partition this tool's
+    # caller builds carries the new boot descriptor with verification disabled.
+    stale = any(signature)
+    if stale and signature[:4] != b'AVB0':
+        raise SystemExit('Refuse to drop a non-vbmeta GKI signature')
     decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
     payload = decoder.decompress(data[4096:4096 + kernel_size])
     dtb = decoder.unused_data
@@ -58,7 +67,7 @@ def main():
     struct.pack_into('<I', header, 8, len(kernel))
     image = bytes(header) + kernel
     image += bytes((-len(image)) % 4096)
-    image += signature  # Preserve the official mkbootimg zero-filled v4 slot.
+    image += bytes(signature_size)  # Zero-filled v4 slot: the stale signature is dropped.
     image += bytes((-len(image)) % 4096)
     check = zlib.decompressobj(16 + zlib.MAX_WBITS)
     if check.decompress(image[4096:4096 + len(kernel)]) != combined or check.unused_data != dtb:
@@ -69,7 +78,9 @@ def main():
     report = {'stage': 'unsigned-boot-carrier', 'source_sha256': sha(data),
               'bytes': len(image), 'sha256': sha(image), 'fd_sha256': sha(fd),
               'shim_sha256': sha(shim), 'dtb_sha256': sha(dtb),
-              'preserved_zero_gki_signature_bytes': signature_size,
+              'gki_signature_slot_bytes': signature_size,
+              'dropped_stale_gki_signature': stale,
+              'dropped_stale_gki_signature_sha256': sha(signature) if stale else None,
               'header_changes': ['kernel_size'], 'readback': 'PASS',
               'requires_boot_avb_signature': True, 'device_operations': False}
     args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
