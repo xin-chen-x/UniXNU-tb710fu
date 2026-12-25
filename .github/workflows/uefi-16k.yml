@@ -3,8 +3,10 @@ name: TB710FU 16K UEFI (DarwinBoot 28bf7ae + LZMA)
 # Builds the standalone community unixnu-tb710uefi platform with the upstream
 # UniXNU framework main's UniXNUPkg and DarwinBoot 28bf7ae (16K layout fixes),
 # plus tools/uefi/0002-darwinboot-lzma-kernel-28bf7ae.patch for the LZMA-packed
-# pl338 16 KiB kernel.  The firmware is built in the runner's temp tree only;
-# this workflow never touches a device or any partition.
+# pl338 16 KiB kernel.  The Mu-Silicium fork is UniXNU/uefi-sheng@sheng: its
+# QcomPkg declares the PcdBuildXblHobs/PcdPlatformType the board DSC uses
+# (Project-Silicium main no longer does).  The firmware is built in the
+# runner's temp tree only; this workflow never touches a device or any partition.
 on:
   workflow_dispatch:
   push:
@@ -25,7 +27,7 @@ env:
   FRAMEWORK_COMMIT: 4a9aab78c1f42c1819ad8e994da7743e4ad1e14a
   DARWINBOOT_COMMIT: 28bf7aead2e1aa5db8433c58db5d3c9bad8bc71d
   UEFI_REPO_COMMIT: 5accd6b028812c7a7266267c191d0421c2542bed
-  MU_COMMIT: afbb34fc538b63ded6b767e644f800c55313e854
+  MU_COMMIT: f8cd5789f33614fabee0901fbb512b050efbaa58
   LLVM_DIR: clang+llvm-17.0.6-x86_64-linux-gnu-ubuntu-22.04
   LLVM_URL: https://github.com/llvm/llvm-project/releases/download/llvmorg-17.0.6/clang+llvm-17.0.6-x86_64-linux-gnu-ubuntu-22.04.tar.xz
 
@@ -87,13 +89,13 @@ jobs:
           git -C .work/darwinboot apply "$PATCH"
           grep -n 'ExpandLzmaKernel\|IsLzmaKernel' .work/darwinboot/DarwinBootPkg/Driver/DarwinBoot.c | head
 
-      - name: Build Mu-Silicium based community UEFI
+      - name: Build UniXNU uefi-sheng based community UEFI
         run: |
           set -euo pipefail
           MU_ROOT="$RUNNER_TEMP/Mu-Silicium"
           rm -rf "$MU_ROOT"
           git init -q "$MU_ROOT"
-          git -C "$MU_ROOT" remote add origin https://github.com/Project-Silicium/Mu-Silicium.git
+          git -C "$MU_ROOT" remote add origin https://github.com/UniXNU/uefi-sheng.git
           git -C "$MU_ROOT" fetch --depth 1 origin "$MU_COMMIT"
           git -C "$MU_ROOT" checkout --quiet --detach FETCH_HEAD
           git -C "$MU_ROOT" submodule update --init --depth 1 -- \
