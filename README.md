@@ -2,8 +2,7 @@
 
 Clean-room [UniXNU](https://github.com/UniXNU/UniXNU) port bringing native **macOS 27.3 (`26C5035r`, arm64e)** to the **Lenovo Xiaoxin Pad Pro GT (`TB710FU`, Qualcomm Snapdragon 8 Gen 3 / `SM8650Q-AB` 6-core)** — booting from internal UFS APFS into a **60/120/144 Hz zero-copy 4-pipe DPU + Adreno 750 NativeMetal** desktop with **5 Gbps USB 3.0 OTG**, **Iris33 hardware H.264/HEVC decode & encode**, **four-speaker AudioReach playback & dual-mic capture**, **Lenovo 3-pin Pogo keyboard & touchpad**, **STK6B9X auto-brightness & gravity auto-rotate**, **front & rear Virtual UVC camera**, **native Wi-Fi 7 & Bluetooth**, **NT36532 touchscreen**, and **ADSP GLINK battery telemetry**.
 
-> **Status**: [`STATUS.md`](STATUS.md) · **Build & Flash Skill (中文)**: [`docs/skills/tb710fu-build-flash/SKILL.md`](docs/skills/tb710fu-build-flash/SKILL.md) · **Sponsor**: [赞赏码](assets/sponsor/reward-qrcode.png) · [说明](docs/SPONSOR.md)
-
+> **Status**: [`STATUS.md`](STATUS.md) · **Build & Flash Skill (中文)**: [`docs/skills/tb710fu-build-flash/SKILL.md`](docs/skills/tb710fu-build-flash/SKILL.md) · 
 ## Hardware Target
 
 | Component | Lenovo TB710FU Specification |
