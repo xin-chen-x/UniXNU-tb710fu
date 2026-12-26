@@ -226,7 +226,11 @@ def check_probe_contract():
             'create_hid_device("Magic Trackpad 2", 0x01u, 0x02u, 0x05ACu, 0x0281u,' in text and
             'device->setProperty("Product", "Magic Trackpad 2");' in text and
             'device->setProperty("Manufacturer", "Apple Inc.");' in text and
-            'device->setProperty("Transport", "I2C");' in text and
+            'device->setProperty("Transport", "FIFO");' in text and
+            'device->setProperty("ModelNumber", "Mac14,6");' in text and
+            'device->setProperty("TrackpadEmbedded", kOSBooleanTrue);' in text and
+            'device->setProperty("MTEventSource", kOSBooleanTrue);' in text and
+            'kind != kHidAls && kind != kHidTouchCtrl && kind != kHidPogoTrackpad' in text and
             'device->setProperty("VersionNumber", 0x0804, 32);' in text and
             'gPogoTrackpadDevice' in text),
         'pogo_native_feature_reports': (

@@ -1230,15 +1230,22 @@ const OSMetaClass *ensure_hid_metaclass()
         device->setProperty("DigitizerCollectionDispatch", kOSBooleanTrue);
     }
     if (kind == kHidPogoTrackpad) {
-        /* Present the Pogo panel as an Apple Magic Trackpad 2 on the internal
-         * I2C bus so the native multitouch stack owns pointer motion, scroll
-         * physics, inertia, taps and multi-finger gestures.  The property
-         * values mirror the identity of a real trackpad; the HID getters for
-         * VendorID and ProductID also return these numbers. */
+        /* Present the Pogo panel as an Apple embedded trackpad so the
+         * AppleMultitouchTrackpadHIDEventDriver personality matches and the
+         * native multitouch stack owns pointer motion, scroll physics,
+         * inertia, taps and multi-finger gestures.  macOS 27.3 keys that
+         * personality on DeviceUsagePairs (Mouse), Transport=FIFO,
+         * TrackpadEmbedded, MTEventSource and the platform ModelNumber.
+         * HIDDefaultBehavior is deliberately absent: it routes the interface
+         * to the generic AppleUserHIDEventDriver, which does not parse the
+         * extended trackpad report. */
         device->setProperty("Product", "Magic Trackpad 2");
         device->setProperty("Manufacturer", "Apple Inc.");
         device->setProperty("SerialNumber", "TB710FU Magic Trackpad 2");
-        device->setProperty("Transport", "I2C");
+        device->setProperty("Transport", "FIFO");
+        device->setProperty("ModelNumber", "Mac14,6");
+        device->setProperty("TrackpadEmbedded", kOSBooleanTrue);
+        device->setProperty("MTEventSource", kOSBooleanTrue);
         device->setProperty("VersionNumber", 0x0804, 32);
         device->setProperty("LocationID", 0x14400000u, 32);
         device->setProperty("VendorID", 0x05ACu, 32);
@@ -1246,14 +1253,11 @@ const OSMetaClass *ensure_hid_metaclass()
     }
     device->setProperty("PrimaryUsagePage", usage_page, 32);
     device->setProperty("PrimaryUsage", usage, 32);
-    if (kind != kHidPogoTrackpad) {
-        /* The native device models an external Magic Trackpad 2. */
-        device->setProperty("Built-In", kOSBooleanTrue);
-    }
+    device->setProperty("Built-In", kOSBooleanTrue);
     /* The generic event personality: without it the family creates the
      * interface but no event service, and nothing reaches WindowServer.
      * Omit on ALS so AppleUSBALSService (AppleHIDALSService.kext) claims it. */
-    if (kind != kHidAls && kind != kHidTouchCtrl) {
+    if (kind != kHidAls && kind != kHidTouchCtrl && kind != kHidPogoTrackpad) {
         device->setProperty("HIDDefaultBehavior", kOSBooleanTrue);
     }
     return device;
