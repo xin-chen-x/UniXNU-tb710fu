@@ -1357,6 +1357,101 @@ static unsigned dsiSendRefreshDcsPair(volatile uint32_t *dsi0, volatile uint32_t
     return ok ? 1u : 5u;
 }
 
+/* Dual-DSI HS short write (DT=0x05, 0-param DCS, e.g. 0x28 Display Off / 0x29 Display On).
+ * Reuses the exact verified SM8650 DSI DMA path from dsiSendRefreshDcsPair(). */
+static unsigned dsiSendShortDcsPair(uint8_t cmd)
+{
+    volatile uint32_t *dsi = dsiHostWindow();
+    if (!dsi) return 2u;
+    volatile uint32_t *dsi0 = dsi;
+    volatile uint32_t *dsi1 = dsi + (kDsiHostStride / 4u);
+    volatile uint8_t *buf = nullptr;
+    uint32_t pa = 0;
+    const unsigned bufRc = dsiCmdBuffer(&buf, &pa);
+    if (bufRc != 1u) return bufRc;
+
+    const uint32_t origCtrl0 = dsi0[0x0004u / 4u], origCtrl1 = dsi1[0x0004u / 4u];
+    const uint32_t origDma0 = dsi0[0x003cu / 4u], origDma1 = dsi1[0x003cu / 4u];
+    const uint32_t sched0 = dsi0[0x100u / 4u], sched1 = dsi1[0x100u / 4u];
+    const uint32_t origTrig0 = dsi0[0x0084u / 4u], origTrig1 = dsi1[0x0084u / 4u];
+    const uint32_t origIntr0 = dsi0[0x0110u / 4u], origIntr1 = dsi1[0x0110u / 4u];
+    const uint32_t origClk0 = dsi0[0x011cu / 4u], origClk1 = dsi1[0x011cu / 4u];
+
+    dsi0[0x011cu / 4u] = origClk0 | 0x23fu;
+    dsi1[0x011cu / 4u] = origClk1 | 0x23fu;
+    dsi0[0x0004u / 4u] = origCtrl0 | 7u;
+    dsi1[0x0004u / 4u] = origCtrl1 | 7u;
+    dsi0[0x003cu / 4u] = 0x90000000u; /* BROADCAST_EN | EMBEDDED_MODE | HS */
+    dsi1[0x003cu / 4u] = 0x90000000u;
+    dsi1[0x100u / 4u] = (sched1 & ~0xffffu) | 0x10000001u;
+    dsi0[0x100u / 4u] = (sched0 & ~0xffffu) | 0x10000001u;
+    dsi0[0x0084u / 4u] = 4u;
+    dsi1[0x0084u / 4u] = 4u;
+    dsi0[0x0110u / 4u] = origIntr0 | 3u;
+    dsi1[0x0110u / 4u] = origIntr1 | 3u;
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    volatile uint32_t *w = reinterpret_cast<volatile uint32_t *>(buf);
+    w[0] = 0xc0050000u | static_cast<uint32_t>(cmd);
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    dsi1[0x0110u / 4u] = 3u;
+    dsi0[0x0110u / 4u] = 3u;
+    volatile uint32_t *const hosts[2] = {dsi1, dsi0};
+    for (unsigned h = 0; h < 2u; ++h) {
+        hosts[h][0x0048u / 4u] = pa;
+        hosts[h][0x004cu / 4u] = 4u;
+        hosts[h][0x01ccu / 4u] |= 0x07u;
+        __asm__ volatile("dsb sy" ::: "memory");
+        hosts[h][0x0090u / 4u] = 1u;
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    bool ok = false;
+    for (unsigned i = 0; i < 5000u; ++i) {
+        if ((dsi0[0x0110u / 4u] & 1u) != 0u) {
+            dsi0[0x0110u / 4u] = 3u;
+            dsi1[0x0110u / 4u] = 3u;
+            ok = true;
+            break;
+        }
+        IODelay(10);
+    }
+
+    dsi0[0x0110u / 4u] = (origIntr0 & ~3u) | 1u;
+    dsi1[0x0110u / 4u] = (origIntr1 & ~3u) | 1u;
+    dsi0[0x003cu / 4u] = origDma0;
+    dsi1[0x003cu / 4u] = origDma1;
+    dsi0[0x100u / 4u] = sched0;
+    dsi1[0x100u / 4u] = sched1;
+    dsi0[0x0084u / 4u] = origTrig0;
+    dsi1[0x0084u / 4u] = origTrig1;
+    dsi0[0x0004u / 4u] = origCtrl0;
+    dsi1[0x0004u / 4u] = origCtrl1;
+    dsi0[0x011cu / 4u] = origClk0;
+    dsi1[0x011cu / 4u] = origClk1;
+    __asm__ volatile("dsb sy" ::: "memory");
+    return ok ? 1u : 5u;
+}
+
+static volatile uint32_t gSleepPanelOff = 0u;
+
+extern "C" void tb710fu_gop_sleep_suspend(void)
+{
+    if (__atomic_exchange_n(&gSleepPanelOff, 1u, __ATOMIC_ACQ_REL) != 0u) return;
+    tb710fu_vblank_switch_quiet(true);
+    const unsigned rc = dsiSendShortDcsPair(0x28u);
+    printf("TB710FU GopDisplay: sleep dcs28 rc=%u\n", rc);
+}
+
+extern "C" void tb710fu_gop_sleep_resume(void)
+{
+    if (__atomic_exchange_n(&gSleepPanelOff, 0u, __ATOMIC_ACQ_REL) == 0u) return;
+    const unsigned rc = dsiSendShortDcsPair(0x29u);
+    tb710fu_vblank_switch_quiet(false);
+    printf("TB710FU GopDisplay: resume dcs29 rc=%u\n", rc);
+}
+
 /* Lenovo TB710FU NT36532 HFP-DFPS (verified in stock msm_drm.ko
  * dsi_display_get_dfps_timing + dsi_bridge_pre_enable): keeps the 120 Hz PLL
  * (1.198 GHz) and vtotal=2260 (VFP=26) untouched for zero-flash switching and
