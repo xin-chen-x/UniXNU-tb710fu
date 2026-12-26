@@ -4035,7 +4035,7 @@ void keys_start(void)
                                     if (fingers <= 4u && (size_t)plen >= 3u + 5u * fingers) {
                                         int8_t actId[4];
                                         int32_t actX[4], actY[4];
-                                        (void)actId; (void)actX; (void)actY;
+                                        (void)actId;
                                         struct tb710fu_pogo_tp_contact rawContacts[TB710FU_POGO_TP_FINGERS_MAX];
                                         unsigned rawCount = 0u;
                                         unsigned activeCount = 0u;
@@ -4071,6 +4071,19 @@ void keys_start(void)
                                                 pogo_trackpad_submit(&reports[r]);
                                             }
                                         }
+                                        {
+                                            int32_t cx = 0, cy = 0;
+                                            uint32_t sampleFlags = 0u;
+                                            if (activeCount >= 2u) {
+                                                cx = (actX[0] + actX[1]) / 2;
+                                                cy = (actY[0] + actY[1]) / 2;
+                                                sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_SCROLL;
+                                            }
+                                            if (outButtons != 0u)
+                                                sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_BUTTON;
+                                            pogo_wire_publish(now, activeCount, sampleFlags, cx, cy);
+                                        }
+                                        tb710fu_pogo_momentum_cancel(&gPogoMomentum);
                                     }
                                 }
                             }
