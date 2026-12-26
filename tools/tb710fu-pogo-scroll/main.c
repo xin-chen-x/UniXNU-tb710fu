@@ -52,15 +52,27 @@ static void log_line(const char *format, ...)
     va_end(args);
 }
 
-static uint64_t monotonic_ns(void)
+static uint64_t timebase_to_ns(uint64_t ticks)
 {
     static mach_timebase_info_data_t timebase;
-    uint64_t ticks;
     if (timebase.denom == 0) {
         (void)mach_timebase_info(&timebase);
     }
-    ticks = mach_absolute_time();
     return (uint64_t)(((__uint128_t)ticks * timebase.numer) / timebase.denom);
+}
+
+/* Sample timestamps use mach_absolute_time (the kernel's clock).  Loop
+ * scheduling uses the continuous clock, which keeps advancing while the
+ * system sleeps, so a wake-up is detected as a long loop gap even when the
+ * sample clock itself paused. */
+static uint64_t monotonic_ns(void)
+{
+    return timebase_to_ns(mach_absolute_time());
+}
+
+static uint64_t continuous_ns(void)
+{
+    return timebase_to_ns(mach_continuous_time());
 }
 
 static void sleep_ns(uint64_t ns)
@@ -258,6 +270,7 @@ int main(int argc, char **argv)
     uint64_t last_loop = 0;
     uint64_t last_new_sample = 0;
     uint64_t last_stats = 0;
+    uint64_t last_pref_poll = 0;
     uint32_t last_published = 0;
     uint32_t last_generation = 0;
     int have_generation = 0;
@@ -385,11 +398,13 @@ int main(int argc, char **argv)
         struct pogo_scroll_engine engine;
         struct pogo_scroll_event events[POGO_SCROLL_MAX_EVENTS];
         pogo_scroll_engine_init(&engine, &options.scroll);
-        last_loop = monotonic_ns();
+        last_loop = continuous_ns();
         last_renew = 0;
         last_stats = last_loop;
+        last_pref_poll = 0;
 
         while (!gStop) {
+            uint64_t loop_now = continuous_ns();
             uint64_t now = monotonic_ns();
             size_t length;
             int live;
@@ -398,7 +413,33 @@ int main(int argc, char **argv)
             uint32_t delta;
             uint32_t seq;
 
-            if (now > last_loop + STALL_NS) {
+            if (options.invert_mode == 0 &&
+                loop_now - last_pref_poll >= 1000000000ull) {
+                int current_natural = pogo_scroll_cg_natural_scrolling();
+                last_pref_poll = loop_now;
+                if (current_natural >= 0) {
+                    int new_invert = current_natural == 0 ? 1 : 0;
+                    if (new_invert != engine.cfg.invert_direction) {
+                        event_count = pogo_scroll_engine_cancel(&engine, now, events,
+                                                                POGO_SCROLL_MAX_EVENTS);
+                        if (!options.dry_run) {
+                            size_t k;
+                            for (k = 0; k < event_count; ++k) pogo_scroll_cg_post(&cg, &events[k]);
+                        }
+                        add_stats(events, event_count, &stat_direct_events,
+                                  &stat_momentum_events, &stat_direct_points,
+                                  &stat_momentum_points);
+                        engine.cfg.invert_direction = new_invert;
+                        options.scroll.invert_direction = new_invert;
+                        have_published = 0;
+                        if (options.verbose) {
+                            log_line("natural scrolling changed; invert=%d", new_invert);
+                        }
+                    }
+                }
+            }
+
+            if (loop_now > last_loop + STALL_NS) {
                 event_count = pogo_scroll_engine_cancel(&engine, now, events,
                                                         POGO_SCROLL_MAX_EVENTS);
                 if (!options.dry_run) {
@@ -411,13 +452,13 @@ int main(int argc, char **argv)
                 have_published = 0;
                 if (options.verbose) {
                     log_line("loop stalled for %llu ms; cancelled open phases and re-anchored",
-                             (unsigned long long)((now - last_loop) / 1000000ull));
+                             (unsigned long long)((loop_now - last_loop) / 1000000ull));
                 }
             }
-            last_loop = now;
+            last_loop = loop_now;
 
             if (!options.dry_run && (last_renew == 0 ||
-                                     now - last_renew >= DEFAULT_CLAIM_RENEW_NS)) {
+                                     loop_now - last_renew >= DEFAULT_CLAIM_RENEW_NS)) {
                 if (claim_write(1) != 0) {
                     log_line("cannot renew %s: %s", CLAIM_SYSCTL, strerror(errno));
                     if (errno == ENOENT) {
@@ -427,7 +468,7 @@ int main(int argc, char **argv)
                     exit_status = 1;
                     break;
                 }
-                last_renew = now;
+                last_renew = loop_now;
                 if (!wrote_claim) {
                     wrote_claim = 1;
                     if (options.verbose) log_line("scroll lease requested");
@@ -506,7 +547,7 @@ int main(int argc, char **argv)
                 if (!have_published) {
                     last_published = wire->published;
                     have_published = 1;
-                    last_new_sample = now;
+                    last_new_sample = loop_now;
                 }
                 published = wire->published;
                 delta = published - last_published;
@@ -525,7 +566,7 @@ int main(int argc, char **argv)
                                  delta, wire->capacity);
                     }
                     last_published = published;
-                    last_new_sample = now;
+                    last_new_sample = loop_now;
                     delta = 0;
                 }
                 for (seq = last_published + 1u; seq != published + 1u; ++seq) {
@@ -546,7 +587,7 @@ int main(int argc, char **argv)
                                      sample->seq, (seq - 1u) % wire->capacity);
                         }
                         last_published = seq;
-                        last_new_sample = now;
+                        last_new_sample = loop_now;
                         break;
                     }
                     event_count = pogo_scroll_engine_feed(&engine, sample->time_ns,
@@ -561,7 +602,7 @@ int main(int argc, char **argv)
                               &stat_momentum_points);
                     ++stat_samples;
                     last_published = seq;
-                    last_new_sample = now;
+                    last_new_sample = loop_now;
                 }
 
                 event_count = pogo_scroll_engine_tick(&engine, now, events,
@@ -575,7 +616,7 @@ int main(int argc, char **argv)
                           &stat_momentum_points);
 
                 if (engine.direct_open &&
-                    now > last_new_sample + DIRECT_IDLE_CANCEL_NS) {
+                    loop_now > last_new_sample + DIRECT_IDLE_CANCEL_NS) {
                     event_count = pogo_scroll_engine_cancel(&engine, now, events,
                                                             POGO_SCROLL_MAX_EVENTS);
                     if (!options.dry_run) {
@@ -589,7 +630,7 @@ int main(int argc, char **argv)
                 }
             }
 
-            if (options.verbose && now - last_stats >= 2000000000ull) {
+            if (options.verbose && loop_now - last_stats >= 2000000000ull) {
                 log_line("stats: samples=%lu direct_events=%lu momentum_events=%lu "
                          "direct_pts=%lld momentum_pts=%lld claimed=%d",
                          stat_samples, stat_direct_events, stat_momentum_events,
@@ -599,7 +640,7 @@ int main(int argc, char **argv)
                 stat_momentum_events = 0;
                 stat_direct_points = 0;
                 stat_momentum_points = 0;
-                last_stats = now;
+                last_stats = loop_now;
             }
 
             sleep_ns(LOOP_SLEEP_NS);

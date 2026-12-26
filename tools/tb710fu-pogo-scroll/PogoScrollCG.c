@@ -87,6 +87,15 @@ int pogo_scroll_cg_natural_scrolling(void)
         CFSTR("com.apple.trackpad.scrolling"),
     };
     size_t i;
+    /* Pull an updated global domain from cfprefsd; the daemon is not an
+     * NSApplication and does not spin a run loop to receive preference
+     * notifications. */
+    (void)CFPreferencesSynchronize(kCFPreferencesAnyApplication,
+                                   kCFPreferencesCurrentUser,
+                                   kCFPreferencesAnyHost);
+    (void)CFPreferencesSynchronize(CFSTR("NSGlobalDomain"),
+                                   kCFPreferencesCurrentUser,
+                                   kCFPreferencesAnyHost);
     for (i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
         CFPropertyListRef value = CFPreferencesCopyValue(
             keys[i], kCFPreferencesAnyApplication,
