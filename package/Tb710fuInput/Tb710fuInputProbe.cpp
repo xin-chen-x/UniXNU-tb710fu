@@ -1404,8 +1404,8 @@ const OSMetaClass *ensure_hid_metaclass()
         device->setProperty("MTEventSource", kOSBooleanTrue);
         device->setProperty("VersionNumber", 0x0804, 32);
         device->setProperty("LocationID", 0x14400000u, 32);
-        device->setProperty("VendorID", 0u, 32);
-        device->setProperty("ProductID", 0u, 32);
+        device->setProperty("VendorID", (uint64_t)0, 32);
+        device->setProperty("ProductID", (uint64_t)0, 32);
     }
     device->setProperty("PrimaryUsagePage", usage_page, 32);
     device->setProperty("PrimaryUsage", usage, 32);
