@@ -195,6 +195,13 @@ def check_probe_contract():
             'gPogoLedState' in text and
             '0x27u' in text and
             'pogo_send_cmd(&gPogoState, ledCmd, sizeof(ledCmd))' in text),
+        # macOS does not send the LED output report on every physical Caps Lock
+        # press for this built-in virtual keyboard; the driver mirrors the key
+        # edge so the indicator still follows the lock state.
+        'pogo_caps_led_mirror': (
+            'if (k == 0x39u) capsDown = true;' in text and
+            'if (capsDown && !capsWasDown)' in text and
+            '__atomic_fetch_xor(&gPogoLedState' in text),
         # The momentum tail is only useful if the probe feeds it the scroll
         # counts, releases it on lift and actually submits the decaying counts.
         'pogo_scroll_momentum': (

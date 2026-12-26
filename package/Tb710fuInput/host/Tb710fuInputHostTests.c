@@ -1826,6 +1826,51 @@ static void test_pogo_momentum(void)
     tb710fu_pogo_momentum_release(&m, t);
     CHECK_EQ(m.active, 0u);
 
+    /* Two fingers rarely lift in the same frame.  Keeping the last two-finger
+     * velocity across a short one-finger transition still coasts. */
+    tb710fu_pogo_momentum_reset(&m);
+    t = 4500000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    for (i = 0; i < 12; ++i) {
+        t += 8000000ull;
+        tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    }
+    t += 60000000ull;                       /* one finger still down for 60 ms */
+    tb710fu_pogo_momentum_release(&m, t);
+    CHECK_EQ(m.active, 1u);
+    totalY = 0;
+    for (i = 0; i < 400 && m.active; ++i) {
+        t += 8000000ull;
+        if (tb710fu_pogo_momentum_step(&m, t, &x, &y)) totalY += y;
+    }
+    CHECK(totalY > 100);
+    CHECK_EQ(m.active, 0u);
+
+    /* Holding the remaining finger longer than the grace period is a
+     * deliberate stop, not a staggered lift. */
+    tb710fu_pogo_momentum_reset(&m);
+    t = 4600000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    for (i = 0; i < 12; ++i) {
+        t += 8000000ull;
+        tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    }
+    t += TB710FU_POGO_MOMENTUM_LIFT_GRACE_NS + 1000000ull;
+    tb710fu_pogo_momentum_release(&m, t);
+    CHECK_EQ(m.active, 0u);
+
+    /* A two-finger tap emits no counts and must never start a coast, even
+     * though the touch stream itself was tracked. */
+    tb710fu_pogo_momentum_reset(&m);
+    t = 4700000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 0);
+    for (i = 0; i < 6; ++i) {
+        t += 8000000ull;
+        tb710fu_pogo_momentum_track(&m, t, 0, 0);
+    }
+    tb710fu_pogo_momentum_release(&m, t);
+    CHECK_EQ(m.active, 0u);
+
     /* A new touch or button cancels the coast immediately. */
     tb710fu_pogo_momentum_reset(&m);
     t = 5000000000ull;

@@ -2890,6 +2890,7 @@ void keys_start(void)
             uint32_t retryCount = 0u;
             uint64_t lastKickNs = 0u;
             int lastLed = -1;
+            bool capsWasDown = false;
             struct tb710fu_pogo_gesture pogoGesture;
 
             tb710fu_pogo_gesture_reset(&pogoGesture);
@@ -2897,6 +2898,7 @@ void keys_start(void)
             auto emitKb = [&](bool force) {
                 uint8_t rep[8] = {};
                 unsigned n = 0u;
+                bool capsDown = false;
                 auto addUsage = [&](uint8_t u) {
                     if (!u || n >= 6u) return;
                     for (unsigned i = 0u; i < n; ++i) if (rep[2u + i] == u) return;
@@ -2906,6 +2908,7 @@ void keys_start(void)
                 for (unsigned i = 0u; i < 6u; ++i) {
                     uint8_t k = gPogoState.kbKeys[i];
                     if (!k) continue;
+                    if (k == 0x39u) capsDown = true;
                     if (gPogoState.fnMode && k == 0x46u) k = 0x40u;
                     addUsage(k);
                 }
@@ -2931,6 +2934,16 @@ void keys_start(void)
                     else if (u == 0x0393u) { rep[0] |= 0x08u; addUsage(0x2Cu); }
                     else if (u == 0x038Eu) { rep[0] |= 0x09u; addUsage(0x14u); }
                 }
+                /* macOS does not reliably send the LED output report back for
+                 * this built-in virtual keyboard when Caps Lock toggles the
+                 * input source.  Mirror the physical key edge so the indicator
+                 * still follows every press; an explicit setReport from macOS
+                 * remains authoritative for the bit it does send. */
+                if (capsDown && !capsWasDown) {
+                    __atomic_fetch_xor(&gPogoLedState, (uint32_t)TB710FU_HID_KEYBOARD_LED_CAPS,
+                                       __ATOMIC_ACQ_REL);
+                }
+                capsWasDown = capsDown;
                 if (force || memcmp(rep, gPogoState.lastKbReport, 8u) != 0) {
                     memcpy(gPogoState.lastKbReport, rep, 8u);
                     pogo_keyboard_submit(rep);
@@ -2966,6 +2979,8 @@ void keys_start(void)
                 gPogoState.tapReleaseNs = 0u;
                 tb710fu_pogo_gesture_reset(&pogoGesture);
                 lastLed = -1;
+                capsWasDown = false;
+                __atomic_store_n(&gPogoLedState, 0u, __ATOMIC_RELEASE);
                 tb710fu_pogo_momentum_reset(&gPogoMomentum);
             };
 
@@ -3183,7 +3198,6 @@ void keys_start(void)
                                         auto clamp8 = [](int32_t v) -> int8_t { return v > 127 ? 127 : (v < -127 ? -127 : (int8_t)v); };
                                         if (!pogoGest.suppress && activeCount == 1u) {
                                             tb710fu_pogo_scroll_stop(&gPogoState.scroll);
-                                            tb710fu_pogo_momentum_cancel(&gPogoMomentum);
                                             if (gPogoState.touchHavePrev && gPogoState.trackId == actId[0]) {
                                                 const int32_t rdx = actX[0] - gPogoState.touchPrevX;
                                                 const int32_t rdy = actY[0] - gPogoState.touchPrevY;
@@ -3226,12 +3240,11 @@ void keys_start(void)
                                             tb710fu_pogo_momentum_track(&gPogoMomentum, now,
                                                                         scroll.horizontal, scroll.vertical);
                                         } else {
-                                            const bool wasScrolling = gPogoState.scroll.started != 0u;
                                             gPogoState.touchHavePrev = false;
                                             gPogoState.trackId = -1;
                                             gPogoState.accX = gPogoState.accY = 0;
                                             tb710fu_pogo_scroll_stop(&gPogoState.scroll);
-                                            if (!pogoGest.suppress && activeCount == 0u && wasScrolling) {
+                                            if (!pogoGest.suppress && activeCount == 0u) {
                                                 tb710fu_pogo_momentum_release(&gPogoMomentum, now);
                                             } else {
                                                 tb710fu_pogo_momentum_cancel(&gPogoMomentum);

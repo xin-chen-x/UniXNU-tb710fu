@@ -22,12 +22,12 @@
 
 /* A flick has to be at least this fast when the fingers lift, otherwise it was
  * an ordinary drag that should stop where it was released.  One count is about
- * ten points of page movement, so 16 counts/s is roughly 160 points/s. */
-#define TB710FU_POGO_MOMENTUM_START_Q16     (16 << 16)
+ * ten points of page movement, so 12 counts/s is roughly 120 points/s. */
+#define TB710FU_POGO_MOMENTUM_START_Q16     (12 << 16)
 
 /* Below this the tail would only emit a lone count every few hundred
  * milliseconds; stop there instead of creeping. */
-#define TB710FU_POGO_MOMENTUM_STOP_Q16      (6 << 16)
+#define TB710FU_POGO_MOMENTUM_STOP_Q16      (5 << 16)
 
 /* Clamp for a corrupt or pathological report rate.  The tail never needs to
  * move faster than 3000 counts/s (about 30000 points/s). */
@@ -52,6 +52,12 @@
 /* Do not turn one late probe tick into a giant scroll jump. */
 #define TB710FU_POGO_MOMENTUM_STEP_MAX_NS   50000000ull
 
+/* Two fingers rarely leave the pad in the same firmware frame.  Keeping the
+ * last two-finger velocity across a short one-finger transition lets a normal
+ * staggered lift still coast; holding the remaining finger longer than this
+ * means the user stopped deliberately and no momentum starts. */
+#define TB710FU_POGO_MOMENTUM_LIFT_GRACE_NS 150000000ull
+
 struct tb710fu_pogo_momentum {
     int32_t velX;           /* Q16 counts/s, positive = content scrolls right */
     int32_t velY;           /* Q16 counts/s, same sign as the scroll counts */
@@ -63,6 +69,7 @@ struct tb710fu_pogo_momentum {
     uint64_t nextEmitNs;    /* next allowed HID report */
     uint8_t tracking;       /* 1 = the two-finger scroll stream is live */
     uint8_t active;         /* 1 = a momentum tail is being emitted */
+    uint8_t moved;          /* 1 = at least one count was emitted this gesture */
 };
 
 static inline int32_t tb710fu_pogo_momentum_abs(int32_t value)
@@ -75,6 +82,17 @@ static inline int32_t tb710fu_pogo_momentum_clamp(int32_t value, int32_t limit)
     if (value > limit) return limit;
     if (value < -limit) return -limit;
     return value;
+}
+
+static inline void tb710fu_pogo_momentum_decay(struct tb710fu_pogo_momentum *m, uint64_t dtNs)
+{
+    uint64_t dtMs = dtNs / 1000000ull;
+    uint64_t i;
+
+    for (i = 0u; i < dtMs; ++i) {
+        m->velX = (int32_t)(((int64_t)m->velX * TB710FU_POGO_MOMENTUM_DECAY_Q16) / 65536);
+        m->velY = (int32_t)(((int64_t)m->velY * TB710FU_POGO_MOMENTUM_DECAY_Q16) / 65536);
+    }
 }
 
 static inline void tb710fu_pogo_momentum_reset(struct tb710fu_pogo_momentum *m)
@@ -93,6 +111,7 @@ static inline void tb710fu_pogo_momentum_cancel(struct tb710fu_pogo_momentum *m)
     m->velY = 0;
     m->accX = 0;
     m->accY = 0;
+    m->moved = 0u;
 }
 
 /* Feed one two-finger scroll frame.  `countsX`/`countsY` are the integer counts
@@ -109,6 +128,7 @@ static inline void tb710fu_pogo_momentum_track(struct tb710fu_pogo_momentum *m,
     if (!m || m->active) return;
     if (!m->tracking) {
         m->tracking = 1u;
+        m->moved = 0u;
         m->lastTrackNs = nowNs;
         m->velX = 0;
         m->velY = 0;
@@ -117,6 +137,7 @@ static inline void tb710fu_pogo_momentum_track(struct tb710fu_pogo_momentum *m,
     dtNs = nowNs - m->lastTrackNs;
     if (dtNs == 0u) return;
     m->lastTrackNs = nowNs;
+    if (countsX != 0 || countsY != 0) m->moved = 1u;
 
     /* counts per second -> Q16 counts per second.  counts is at most 32767 and
      * dtNs is at least 1 ns, so the 64-bit product cannot overflow. */
@@ -146,12 +167,32 @@ static inline void tb710fu_pogo_momentum_track(struct tb710fu_pogo_momentum *m,
  * before lifting leaves the tracker inactive. */
 static inline void tb710fu_pogo_momentum_release(struct tb710fu_pogo_momentum *m, uint64_t nowNs)
 {
+    uint64_t elapsed = 0u;
     int32_t vx, vy;
 
     if (!m || m->active) return;
+    if (!m->tracking || !m->moved) {
+        m->tracking = 0u;
+        m->moved = 0u;
+        m->velX = 0;
+        m->velY = 0;
+        return;
+    }
+    if (nowNs >= m->lastTrackNs) elapsed = nowNs - m->lastTrackNs;
+    if (elapsed > TB710FU_POGO_MOMENTUM_LIFT_GRACE_NS) {
+        m->tracking = 0u;
+        m->moved = 0u;
+        m->velX = 0;
+        m->velY = 0;
+        return;
+    }
+    /* The fingers may have left one at a time; account for the time between
+     * the last tracked two-finger frame and the final lift. */
+    tb710fu_pogo_momentum_decay(m, elapsed);
     vx = m->velX;
     vy = m->velY;
     m->tracking = 0u;
+    m->moved = 0u;
     if (tb710fu_pogo_momentum_abs(vx) < TB710FU_POGO_MOMENTUM_START_Q16) vx = 0;
     if (tb710fu_pogo_momentum_abs(vy) < TB710FU_POGO_MOMENTUM_START_Q16) vy = 0;
     m->velX = vx;
@@ -174,7 +215,7 @@ static inline int tb710fu_pogo_momentum_step(struct tb710fu_pogo_momentum *m,
                                              uint64_t nowNs,
                                              int16_t *outX, int16_t *outY)
 {
-    uint64_t dtNs, dtMs, i;
+    uint64_t dtNs;
     int32_t cx, cy;
 
     if (outX) *outX = 0;
@@ -198,11 +239,7 @@ static inline int tb710fu_pogo_momentum_step(struct tb710fu_pogo_momentum *m,
     m->accY = (int32_t)((int64_t)m->accY + (int64_t)m->velY * (int64_t)dtNs / 1000000000LL);
 
     /* Decay for the next tick. */
-    dtMs = dtNs / 1000000ull;
-    for (i = 0u; i < dtMs; ++i) {
-        m->velX = (int32_t)(((int64_t)m->velX * TB710FU_POGO_MOMENTUM_DECAY_Q16) / 65536);
-        m->velY = (int32_t)(((int64_t)m->velY * TB710FU_POGO_MOMENTUM_DECAY_Q16) / 65536);
-    }
+    tb710fu_pogo_momentum_decay(m, dtNs);
     if (tb710fu_pogo_momentum_abs(m->velX) < TB710FU_POGO_MOMENTUM_STOP_Q16) m->velX = 0;
     if (tb710fu_pogo_momentum_abs(m->velY) < TB710FU_POGO_MOMENTUM_STOP_Q16) m->velY = 0;
     if (m->velX == 0 && m->velY == 0) {
