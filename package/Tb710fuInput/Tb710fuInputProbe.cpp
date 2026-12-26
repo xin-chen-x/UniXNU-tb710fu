@@ -2230,8 +2230,12 @@ void touch_loop(void)
             touch_wait_next_frame(warm ? 20u : 250u, irqGenBefore);
         } else {
             // A following tap can arrive before the next display frame. Return to the
-            // ordinary idle poll after the gesture burst ends.
-            IOSleep(lastContact && now - lastContact < warmPollTicks ? 8 : 16);
+            // ordinary idle poll after the gesture burst ends, and back off deeply when dark.
+            if (tb710fu_backlight_is_off()) {
+                IOSleep(250);
+            } else {
+                IOSleep(lastContact && now - lastContact < warmPollTicks ? 8 : 24);
+            }
         }
     }
     TB710FU_LOG("touch: loop ended\n");

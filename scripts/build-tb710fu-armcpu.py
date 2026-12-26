@@ -90,6 +90,13 @@ def transform_armcpu(text):
          'extern "C" __attribute__((weak)) volatile uint32_t native_legacy_panel_off = 0;\n'
          'extern "C" __attribute__((weak)) volatile uint32_t sheng_system_sleeping = 0;\n'
          'extern "C" __attribute__((weak)) bool sheng_sched_has_active_gpu_render (void) { return false; }'),
+        # Enable PSCI CPU_SUSPEND adaptive idle core power-down by default
+        # (mode 2: panel-off + bright-screen adaptive idle suppressed during active GPU render;
+        # pass armcpu-psci-idle=0 to disable) without consuming boot-args bytes.
+        ('    unsigned psciIdle = 0;\n'
+         '    PE_parse_boot_argn ("armcpu-psci-idle", &psciIdle, sizeof (psciIdle));',
+         '    unsigned psciIdle = 2;\n'
+         '    PE_parse_boot_argn ("armcpu-psci-idle", &psciIdle, sizeof (psciIdle));'),
         # Enable platform sleep by default (pass platform-sleep=0 to disable)
         # without adding bytes to the 1024-byte boot-args budget.
         ('    unsigned sleep = 0;\n'
@@ -114,7 +121,7 @@ def transform_armcpu(text):
          '    return;\n'
          '  }\n'
          '  const uint64_t tickTicks = board != nullptr && board->tick != nullptr && board->tick_s != 0 ? uint64_t (board->tick_s) * gCounterHz : 0;',
-         '  const uint64_t tickTicks = board && board->should_wake ? gCounterHz / 50u : 0;\n'
+         '  const uint64_t tickTicks = board && board->should_wake ? gCounterHz / 10u : 0;\n'
          '  if (!armcpu_sleep_armed (keep) && wakeAt == ARMCPU_SLEEP_NEVER && tickTicks == 0) {\n'
          '    st.unarmed = st.unarmed + 1;\n'
          '    st.last_reason = ArmcpuWakeNone;\n'

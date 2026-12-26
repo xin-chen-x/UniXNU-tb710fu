@@ -112,7 +112,7 @@ struct GpuTiming {
 constexpr GpuTiming gpuTiming(int mode, bool screenOn, bool extended, bool cooling) {
     constexpr uint64_t ms = 1000000ull;
     if (mode == Performance && screenOn && extended && !cooling) {
-        return {3u, 500 * ms, 250 * ms, 350 * ms, 350 * ms, 450 * ms, 250 * ms, 450 * ms};
+        return {1u, 500 * ms, 250 * ms, 350 * ms, 350 * ms, 450 * ms, 250 * ms, 450 * ms};
     }
     return {1u, (mode == Saver ? 100 : 200) * ms, 180 * ms, (mode == Saver ? 100 : 220) * ms,
             150 * ms, 400 * ms, 120 * ms, 180 * ms};

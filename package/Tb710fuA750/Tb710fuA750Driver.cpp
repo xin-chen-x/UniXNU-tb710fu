@@ -349,6 +349,8 @@ uint32_t gScmApertureSupported = 0;
 uint32_t gCoherenceStage = 0;
 uint32_t gCoherenceCounts[2][3] = {};
 uint32_t gDcvsState = 0, gDcvsPeakMHz = 0, gDcvsBusy = 0;
+volatile uint32_t gDcvsActiveRender = 0;
+uint32_t gGpuActiveOpps = 13u, gGpuSpeedBin = 0xffu;
 uint64_t gDcvsDisplayWaitMach = 0;
 int gDcvsTempDeciC = 0;
 TbPower::CpuPeerThermal gDcvsPeerThermal = {};
@@ -1742,6 +1744,11 @@ bool sendDcvsVote(unsigned level)
     return true;
 }
 
+extern "C" bool sheng_sched_has_active_gpu_render(void)
+{
+    return __atomic_load_n(&gDcvsActiveRender, __ATOMIC_RELAXED) != 0u;
+}
+
 extern "C" uint64_t tb710fu_touch_last_mach(void);
 extern "C" bool tb710fu_backlight_is_off(void);
 
@@ -1867,6 +1874,8 @@ void dcvsWorker(void *, wait_result_t)
         const uint64_t busy = ok ? (busyNs < ns ? busyNs : ns) : 0u;
         const unsigned pct = ok ? static_cast<unsigned>((busy * 100u) / ns) : 0u;
         __atomic_store_n(&gDcvsBusy, pct, __ATOMIC_RELAXED);
+        const bool activeRender = (pct >= 5u) || (fenceAgeNs <= 150000000ull);
+        __atomic_store_n(&gDcvsActiveRender, activeRender ? 1u : 0u, __ATOMIC_RELAXED);
 
         // UI floors only apply with a lit panel and a successful BCL handshake.
         // Background compute still scales on real GPU busy time.
