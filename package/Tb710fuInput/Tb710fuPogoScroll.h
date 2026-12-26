@@ -28,21 +28,21 @@
  *
  * The previous code emitted one wheel unit per 28 raw units as a discrete
  * line click at a resolution of 31 << 16. The axis is now declared at
- * 49 << 16 (see TB710FU_HID_POGO_SCROLL_RESOLUTION), so one integer count is a
- * smaller page step (about 6.3 points instead of 10) and counts arrive more
- * often. RAW_PER_COUNT is lowered from 28 to 18 to compensate: 18 raw per count
- * times 6.3 points is close to the old 28 raw per count times 10 points, so the
- * finger-following speed stays the same while the momentum tail has finer
- * stairs and fewer empty HID reports. Horizontal movement reaches the screen
- * on the Z axis as well.
+ * 99 << 16 (see TB710FU_HID_POGO_SCROLL_RESOLUTION), so one integer count is a
+ * much smaller page step (about 3.1 points instead of 10) and counts arrive
+ * more often. RAW_PER_COUNT is lowered from 28 to 9 to compensate: 9 raw per
+ * count times 3.13 points is close to the old 28 raw per count times 10 points,
+ * so the finger-following speed stays about the same while both the direct
+ * scroll and the momentum tail have finer stairs and fewer empty HID reports.
+ * Horizontal movement reaches the screen on the Z axis as well.
  *
  * Two honest limits on what that buys:
  *
- *  - One count is worth about 6.3 points of page movement at 49 << 16 (macOS
+ *  - One count is worth about 3.1 points of page movement at 99 << 16 (macOS
  *    multiplies a count by SCROLL_WHEEL_TO_PIXEL_SCALE and divides by the
  *    declared resolution before applying its own acceleration), while the HID
  *    field can only carry whole counts. So the finest step this path can
- *    express is ~6.3 points, not one pixel. Lowering RAW_PER_COUNT makes the
+ *    express is ~3.1 points, not one pixel. Lowering RAW_PER_COUNT makes the
  *    gesture proportionally faster; raising the declared resolution is what
  *    makes each step smaller, which is why the two are retuned together.
  *  - The exact pixel distance depends on macOS's acceleration tables, which
@@ -53,9 +53,9 @@
  *    the 1020-byte limit today, so it is not in board.toml).
  *
  * The fraction that makes this worth doing is that counts now trickle out as
- * soon as they accrue instead of waiting for a 28-unit notch, so a slow drag
- * still moves the page on most frames rather than stalling. */
-#define TB710FU_POGO_SCROLL_RAW_PER_COUNT   18
+ * soon as they accrue instead of waiting for a whole-count notch, so a slow
+ * drag still moves the page on most frames rather than stalling. */
+#define TB710FU_POGO_SCROLL_RAW_PER_COUNT   9
 
 /* Accumulator scale: 256 sub-units of raw movement per raw unit. */
 #define TB710FU_POGO_SCROLL_ACC_SHIFT       8

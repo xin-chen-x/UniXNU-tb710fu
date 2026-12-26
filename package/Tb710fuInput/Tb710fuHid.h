@@ -56,18 +56,19 @@
 /* Resolution the Pogo wheel/Z elements make macOS derive.
  *
  * IOHIDEventService::determineResolution() divides before shifting and
- * truncates, so the declared ranges give (65534 / 1320) = 49, i.e. 49 << 16.
- * That still clears the 18 << 16 pixel-precise threshold but stays just under
- * 50 << 16, which is where macOS turns on its scroll-consume accumulator and
- * starts withholding fine deltas.  A higher resolution means each integer
- * count is a smaller page step (about 6.3 points instead of 10), which is what
- * keeps the post-lift momentum tail from looking like 10-point stairs.
+ * truncates, so the declared ranges give (65534 / 660) = 99, i.e. 99 << 16.
+ * That clears the 18 << 16 pixel-precise threshold and stays just under the
+ * real scroll-consume threshold: IOHIPointing's SCROLL_CONSUME_RESOLUTION is
+ * 100 << 16 (fixed 100.0), and consumeClearThreshold is zero until the axis
+ * resolution reaches that value.  At 99 << 16 one integer count is only about
+ * 3.1 points (versus 10 at 31 << 16), which is what keeps both finger-follow
+ * and the post-lift momentum tail from looking like coarse stairs.
  * Tb710fuInputHostTests.c recomputes this from the descriptor bytes. */
 #define TB710FU_HID_POGO_SCROLL_LOGICAL_MIN  (-32767)
 #define TB710FU_HID_POGO_SCROLL_LOGICAL_MAX  32767
-#define TB710FU_HID_POGO_SCROLL_PHYSICAL_MIN (-660)
-#define TB710FU_HID_POGO_SCROLL_PHYSICAL_MAX 660
-#define TB710FU_HID_POGO_SCROLL_RESOLUTION   49
+#define TB710FU_HID_POGO_SCROLL_PHYSICAL_MIN (-330)
+#define TB710FU_HID_POGO_SCROLL_PHYSICAL_MAX 330
+#define TB710FU_HID_POGO_SCROLL_RESOLUTION   99
 
 #define TB710FU_HID_KEY_POWER         (1u << 0)
 #define TB710FU_HID_KEY_VOLUME_UP     (1u << 1)

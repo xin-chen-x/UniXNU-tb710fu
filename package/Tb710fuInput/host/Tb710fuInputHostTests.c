@@ -1537,8 +1537,10 @@ static void test_pogo_scroll_descriptor(void)
     CHECK_EQ(resolution, TB710FU_HID_POGO_SCROLL_RESOLUTION << 16);
     /* Pixel-precise scrolling requires strictly more than 18 << 16. */
     CHECK(resolution > (18 << 16));
-    /* Stay below the threshold where macOS starts withholding fine deltas. */
-    CHECK(resolution < (50 << 16));
+    /* Stay below the real consume threshold: IOHIPointing uses
+     * SCROLL_CONSUME_RESOLUTION (100 << 16) and a zero consumeClearThreshold
+     * below it. */
+    CHECK(resolution < (100 << 16));
 
     /* The vertical and horizontal fields must be the last two Input items, in
      * that order, or the report writer no longer matches the descriptor. */
@@ -1548,8 +1550,8 @@ static void test_pogo_scroll_descriptor(void)
             0x09u, 0x32u,                        /* Usage (Z) */
             0x16u, 0x01u, 0x80u,                 /* Logical Minimum -32767 */
             0x26u, 0xFFu, 0x7Fu,                 /* Logical Maximum 32767 */
-            0x36u, 0x6Cu, 0xFDu,                 /* Physical Minimum -660 */
-            0x46u, 0x94u, 0x02u,                 /* Physical Maximum 660 */
+            0x36u, 0xB6u, 0xFEu,                 /* Physical Minimum -330 */
+            0x46u, 0x4Au, 0x01u,                 /* Physical Maximum 330 */
             0x75u, 0x10u,                        /* Report Size 16 */
             0x95u, 0x02u,                        /* Report Count 2 */
             0x81u, 0x06u,                        /* Input (Data, Var, Rel) */
@@ -1580,11 +1582,12 @@ static void test_pogo_scroll_core(void)
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 1000, 1005);
     CHECK_EQ(r.moved, 0);
 
-    /* 18 raw units are one count at the 49 << 16 descriptor resolution, but
+    /* 9 raw units are one count at the 99 << 16 descriptor resolution, but
      * the fraction is handed out as soon as it crosses a count instead of
-     * waiting for a whole multiple. With 8 raw units per frame, -8 and -16
-     * stay below the step, -24 crosses it and emits one (6 raw carried), and
-     * -32 only reaches 14 carried so it emits nothing. */
+     * waiting for a whole multiple. With 8 raw units per frame, -8 stays
+     * below the step, -16 crosses it and emits one (7 raw carried), -24
+     * carries 15 raw and emits one (6 raw carried), and -32 carries 14 raw
+     * and emits one (5 raw carried). */
     tb710fu_pogo_scroll_reset(&scroll);
     CHECK_EQ(scroll.accPerCount, TB710FU_POGO_SCROLL_ACC_PER_COUNT);
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
@@ -1592,20 +1595,21 @@ static void test_pogo_scroll_core(void)
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -8);
     CHECK_EQ(r.moved, 0);
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -16);
-    CHECK_EQ(r.moved, 0);
+    CHECK_EQ(r.moved, 1);
+    CHECK_EQ(r.vertical, 1);              /* 16 raw >= 9 -> one count */
+    CHECK_EQ(scroll.accY, 7 * 256);       /* 7 raw units carried forward */
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -24);
     CHECK_EQ(r.moved, 1);
-    CHECK_EQ(r.vertical, 1);              /* 24 raw >= 18 -> one count */
-    /* The accumulated sign follows the direction of travel: fingers moving up
-     * (negative dy) scroll positively, so the leftover is positive too. */
+    CHECK_EQ(r.vertical, 1);
     CHECK_EQ(scroll.accY, 6 * 256);       /* 6 raw units carried forward */
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -32);
-    CHECK_EQ(r.moved, 0);
-    CHECK_EQ(scroll.accY, 14 * 256);      /* 14 raw units carried forward */
+    CHECK_EQ(r.moved, 1);
+    CHECK_EQ(r.vertical, 1);
+    CHECK_EQ(scroll.accY, 5 * 256);       /* 5 raw units carried forward */
 
     /* The whole point of keeping the fraction: a slow drag emits on many frames
-     * instead of one click per 18 raw units. 56 raw units in small steps must
-     * produce 3 counts spread over frames, not one lump. */
+     * instead of one click per 9 raw units. 56 raw units in small steps must
+     * produce 6 counts spread over frames, not one lump. */
     {
         int framesWithMotion = 0;
         int total = 0;
@@ -1620,9 +1624,9 @@ static void test_pogo_scroll_core(void)
             if (r.moved) framesWithMotion++;
             total += r.vertical;
         }
-        /* 56 raw units / 18 per count = 3 counts, delivered on 3 frames. */
-        CHECK_EQ(total, 3);
-        CHECK_EQ(framesWithMotion, 3);
+        /* 56 raw units / 9 per count = 6 counts, delivered on 6 frames. */
+        CHECK_EQ(total, 6);
+        CHECK_EQ(framesWithMotion, 6);
     }
 
     /* Gain scales the distance without changing direction, and a nonsense
@@ -1638,14 +1642,14 @@ static void test_pogo_scroll_core(void)
     tb710fu_pogo_scroll_reset(&scroll);
     (void)tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 28);
-    CHECK_EQ(r.vertical, -1);             /* 28 raw = one count, negative sign */
+    CHECK_EQ(r.vertical, -3);             /* 28 raw / 9 = 3 counts, negative sign */
 
     /* Horizontal movement is carried on its own axis and does not leak into
      * the vertical one. */
     tb710fu_pogo_scroll_reset(&scroll);
     (void)tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 28, 0);
-    CHECK_EQ(r.horizontal, 1);            /* same rate, positive = content right */
+    CHECK_EQ(r.horizontal, 3);            /* same rate, positive = content right */
     CHECK_EQ(r.vertical, 0);
 
     /* A jump beyond the plausibility bound is a contact change, not movement:
