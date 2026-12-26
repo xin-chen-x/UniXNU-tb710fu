@@ -1,31 +1,27 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Pogo contacts to Magic Trackpad 2 style HID reports.
+/* Pogo contacts to Apple embedded trackpad MTCompactV7 HID reports.
  *
- * This is a clean implementation of the public Magic Trackpad 2 report
- * protocol: a Generic Desktop / Touch Pad HID descriptor, vendor feature
- * reports, and USB-style input report 0x02 carrying a twelve byte header and
- * nine byte finger records.  Pogo hardware reports four raw contacts with
- * logical coordinates X 0..3211 and Y 0..1879.  The generator maps them onto
- * the trackpad logical surface (X 0..8134, Y 0..5206), tracks down/up state
- * for each raw contact id, and emits the Start/Active/Stop states the native
- * HID stack expects.
+ * Matched by AppleTopCaseDriverV2's "Mac MTP MT" personality (Transport=FIFO,
+ * parser-type=1000, BuildAMDAtStart=true, BuildAMDWithMTInit=false).  Input
+ * frames use MTCompactV7 (Report ID 0x31, 4-byte header + 9-byte contacts).
+ * Pogo hardware reports up to four raw contacts with logical coordinates
+ * X 0..3211 and Y 0..1879 on an 87.0 x 49.0 mm surface.  Coordinates map into
+ * physical 0.01 mm units: mt_x = 2 * raw13_x in [-4350, +4350] and
+ * mt_y = 2 * raw13_y + 5000 in [0, 4900] (near-edge y=1879 -> 0, hinge y=0 ->
+ * 4900).
  *
- * Report 0x02 layout:
- *   [0]      0x02
- *   [1]      Button (0/1)
- *   [2..6]   unused
- *   [7]      TouchActive: 0x03 while a contact or button is active, else 0x02
- *   [8]      0x31 (multitouch payload marker)
- *   [9..11]  19-bit millisecond timestamp, ((ms << 3) | 4), little endian
- *   [12..]   finger records
+ * Report 0x31 layout:
+ *   [0]      0x31 (MTCompactV7 report ID)
+ *   [1..3]   24-bit LE word ((ms & 0x1FFFFF) << 3) | button
+ *   [4..]    finger records (9 bytes each)
  *
  * Finger record (9 bytes, little endian bit fields):
- *   bits  0..12   signed 13-bit X = scaled_x - 4067
- *   bits 13..25   signed 13-bit Y = -(scaled_y - 2603)
- *   bits 26..28   finger type (2..5 index/middle/ring/little)
- *   bits 29..31   state: 0x03 start, 0x04 active, 0x07 stop
- *   byte 4..7     touch major, touch minor, size, pressure
- *   byte 8        identifier (1..15) in the low nibble, angle 4 in bits 5..7
+ *   bits  0..12   signed 13-bit X ((mt_x) / 2)
+ *   bits 13..25   signed 13-bit Y ((mt_y - 5000) / 2)
+ *   bits 26..28   finger type (2 = regular finger)
+ *   bits 29..31   state: 3 = MakeTouch, 4 = Touching, 7 = OutOfRange
+ *   byte 4..7     touch major (100), touch minor (100), size (30), pressure
+ *   byte 8        identifier (1..15) in the low nibble, upper bits zero
  */
 #ifndef TB710FU_POGO_TRACKPAD_H
 #define TB710FU_POGO_TRACKPAD_H
@@ -42,15 +38,13 @@ extern "C" {
 #define TB710FU_POGO_TP_RAW_IDS           16u
 #define TB710FU_POGO_TP_FINGERS_MAX       4u
 
-#define TB710FU_POGO_TP_PHYSICAL_X        870u   /* 87.0 mm in 0.01 mm units */
-#define TB710FU_POGO_TP_PHYSICAL_Y        490u   /* 49.0 mm in 0.01 mm units */
-/* The native engine is calibrated for the Magic Trackpad 2 surface. */
-#define TB710FU_MT2_SURFACE_WIDTH         15600u /* 156.00 mm in 0.01 mm units */
-#define TB710FU_MT2_SURFACE_HEIGHT        11040u /* 110.40 mm in 0.01 mm units */
+#define TB710FU_POGO_TP_PHYSICAL_X        870u   /* 87.0 mm in 0.1 mm units */
+#define TB710FU_POGO_TP_PHYSICAL_Y        490u   /* 49.0 mm in 0.1 mm units */
+/* Actual Pogo surface dimensions in 0.01 mm units for the D9 descriptor. */
+#define TB710FU_MT2_SURFACE_WIDTH         8700u  /* 87.00 mm in 0.01 mm units */
+#define TB710FU_MT2_SURFACE_HEIGHT        4900u  /* 49.00 mm in 0.01 mm units */
 
-#define TB710FU_MT2_MAX_X                 8134
-#define TB710FU_MT2_MAX_Y                 5206
-#define TB710FU_MT2_HEADER_BYTES          12u
+#define TB710FU_MT2_HEADER_BYTES          4u
 #define TB710FU_MT2_FINGER_BYTES          9u
 #define TB710FU_MT2_MAX_FINGERS           10u
 #define TB710FU_MT2_FIRST_PAYLOAD_BITS    56u  /* the descriptor's 7-byte report 0x02 */

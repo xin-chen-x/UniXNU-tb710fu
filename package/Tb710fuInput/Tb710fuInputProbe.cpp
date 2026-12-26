@@ -994,17 +994,18 @@ IOReturn hid_get_report(const void *self, IOMemoryDescriptor *report, uint32_t r
                                                      gPogoTrackpadGetReplyLength,
                                                      answer, sizeof(answer),
                                                      &answer_length);
-        if (!found) {
-            if (report_id == 0x01u) {
-                return gPogoTrackpadGetReplyValid ? kIOReturnSuccess : kIOReturnNoResources;
-            }
-            return kIOReturnSuccess;
+        if (!found || answer_length == 0u) {
+            /* _cacheDeviceProperties skips optional reports such as 0xDB on
+             * kIOReturnUnsupported and falls back to the individual feature
+             * reports.  Returning success without data is never safe. */
+            return kIOReturnUnsupported;
         }
         if (answer_length > (size_t)report->getLength()) return kIOReturnNoSpace;
-        if (answer_length == 0u) return kIOReturnSuccess;
-        return report->writeBytes(0, answer, (IOByteCount)answer_length) ==
-                       (IOByteCount)answer_length
-                   ? kIOReturnSuccess : kIOReturnNoSpace;
+        if (report->writeBytes(0, answer, (IOByteCount)answer_length) !=
+            (IOByteCount)answer_length) return kIOReturnNoSpace;
+        /* simpleGetReport reads buffer->getLength() to learn 1 + payload_len. */
+        report->setLength((IOByteCount)answer_length);
+        return kIOReturnSuccess;
     }
     if ((const void *)self == (const void *)gTrackpadDevice ||
         (const void *)self == (const void *)gTouchCtrlDevice) {
@@ -1779,37 +1780,67 @@ static void pogo_personality_set_number(OSDictionary *dict, const char *key,
 
 static bool pogo_install_trackpad_personality()
 {
-    /* AppleTopCaseDriverV2.kext (which normally registers the embedded
-     * trackpad personality) is not part of this prelinked kernel.  The
-     * AppleMultitouchTrackpadHIDEventDriver class itself is available; add
-     * the equivalent IOHIDInterface personality to the live catalogue with
-     * a score above the generic UserHIDEventDriver (which otherwise claims
-     * the interface but only understands the 8-byte mouse report). */
-    OSDictionary *personality = OSDictionary::withCapacity(16);
+    /* Mirror AppleTopCaseDriverV2.kext's official "Mac MTP MT - Mac14,6" /
+     * "Mac MTP MT - TopCase - MTP" personality verbatim (the bundle that owns
+     * the embedded FIFO MT parser is com.apple.driver.AppleTopCaseHIDEventDriver,
+     * NOT com.apple.driver.AppleMultitouchDriver).  Its DefaultMultitouchProperties
+     * select parser-type 1000 (MTCompactV7, report 0x31) with BuildAMDAtStart and
+     * HIDServiceSupport=false.  A previously bare-bones personality on the
+     * MultitouchDriver bundle left the class in generic HID-event-service mode
+     * (SupportedHIDEventMask=0x20000), which dropped all 0x02/0x31 contacts. */
+    OSDictionary *personality = OSDictionary::withCapacity(32);
+    OSDictionary *mp = OSDictionary::withCapacity(32);
+    OSDictionary *usagePair = OSDictionary::withCapacity(2);
+    OSArray *usagePairs = OSArray::withCapacity(1);
     OSArray *productIDs = OSArray::withCapacity(1);
     OSDictionary *pluginTypes = OSDictionary::withCapacity(1);
     OSArray *array = OSArray::withCapacity(1);
     bool added = false;
 
-    if (!personality || !productIDs || !pluginTypes || !array) {
+    if (!personality || !mp || !usagePair || !usagePairs || !productIDs ||
+        !pluginTypes || !array) {
         if (personality) personality->release();
+        if (mp) mp->release();
+        if (usagePair) usagePair->release();
+        if (usagePairs) usagePairs->release();
         if (productIDs) productIDs->release();
         if (pluginTypes) pluginTypes->release();
         if (array) array->release();
         return false;
     }
     pogo_personality_set_string(personality, "CFBundleIdentifier",
-                                "com.apple.driver.AppleMultitouchDriver");
+                                "com.apple.driver.AppleTopCaseHIDEventDriver");
     pogo_personality_set_string(personality, "IOClass",
                                 "AppleMultitouchTrackpadHIDEventDriver");
     pogo_personality_set_string(personality, "IOProviderClass", "IOHIDInterface");
     pogo_personality_set_number(personality, "IOProbeScore", 9999u);
     pogo_personality_set_number(personality, "VendorID", 0x05ACu);
+    pogo_personality_set_string(personality, "Transport", "FIFO");
+    pogo_personality_set_string(personality, "ModelNumber", "Mac14,6");
     pogo_personality_set_number(personality, "HIDScrollResolution", 26214400u);
     pogo_personality_set_string(personality, "HIDPointerAccelerationType",
                                 "HIDTrackpadAcceleration");
     pogo_personality_set_string(personality, "HIDScrollAccelerationType",
                                 "HIDTrackpadScrollAcceleration");
+    pogo_personality_set_number(personality, "ApplePreferenceCapability", 2u);
+    pogo_personality_set_string(personality, "ApplePreferenceIdentifier",
+                                "com.apple.AppleMultitouchTrackpad");
+    personality->setObject("TrackpadEmbedded", kOSBooleanTrue);
+    personality->setObject("MTEventSource", kOSBooleanTrue);
+    personality->setObject("BuildAMDAtStart", kOSBooleanTrue);
+    personality->setObject("BuildAMDWithMTInit", kOSBooleanFalse);
+    personality->setObject("SupportReportInfo", kOSBooleanFalse);
+    personality->setObject("HIDServiceSupport", kOSBooleanFalse);
+    personality->setObject("UnleashUnsupported", kOSBooleanTrue);
+    personality->setObject("DoReportIntervalHack", kOSBooleanTrue);
+    personality->setObject("HIDDisallowRemappingOfPrimaryClick", kOSBooleanTrue);
+
+    /* DeviceUsagePairs = [{ DeviceUsagePage: 1, DeviceUsage: 2 }] */
+    pogo_personality_set_number(usagePair, "DeviceUsagePage", 1u);
+    pogo_personality_set_number(usagePair, "DeviceUsage", 2u);
+    usagePairs->setObject(usagePair);
+    personality->setObject("DeviceUsagePairs", usagePairs);
+
     {
         OSNumber *productID = OSNumber::withNumber(0x0281u, 32);
         if (productID) {
@@ -1818,8 +1849,35 @@ static bool pogo_install_trackpad_personality()
         }
     }
     personality->setObject("ProductIDArray", productIDs);
-    personality->setObject("TrackpadEmbedded", kOSBooleanTrue);
-    personality->setObject("MTEventSource", kOSBooleanTrue);
+
+    /* DefaultMultitouchProperties from the Mac MTP MT personalities. */
+    pogo_personality_set_number(mp, "parser-type", 1000u);
+    pogo_personality_set_number(mp, "parser-options", 39u);
+    pogo_personality_set_number(mp, "HIDPointerReportRate", 120u);
+    pogo_personality_set_number(mp, "HIDScrollResolution", 26214400u);
+    pogo_personality_set_number(mp, "HIDScrollResolutionX", 26214400u);
+    pogo_personality_set_number(mp, "HIDScrollResolutionY", 26214400u);
+    pogo_personality_set_number(mp, "HIDScrollResolutionZ", 26214400u);
+    pogo_personality_set_string(mp, "HIDPointerAccelerationType",
+                                "HIDTrackpadAcceleration");
+    pogo_personality_set_string(mp, "HIDScrollAccelerationType",
+                                "HIDTrackpadScrollAcceleration");
+    mp->setObject("HIDServiceSupport", kOSBooleanTrue);
+    mp->setObject("HSTouchHIDService", kOSBooleanTrue);
+    mp->setObject("MT Built-In", kOSBooleanTrue);
+    mp->setObject("MTHIDDevice", kOSBooleanTrue);
+    mp->setObject("MTPowerStatsDisable", kOSBooleanTrue);
+    mp->setObject("SupportsGestureScrolling", kOSBooleanTrue);
+    mp->setObject("TrackpadFourFingerGestures", kOSBooleanTrue);
+    mp->setObject("TrackpadMomentumScroll", kOSBooleanTrue);
+    mp->setObject("TrackpadSecondaryClickCorners", kOSBooleanTrue);
+    mp->setObject("TrackpadThreeFingerDrag", kOSBooleanTrue);
+    /* No Apple Taptic/force actuator on the Pogo keyboard cover. */
+    mp->setObject("ActuationSupported", kOSBooleanFalse);
+    mp->setObject("ForceSupported", kOSBooleanFalse);
+    mp->setObject("SupportsSilentClick", kOSBooleanFalse);
+    personality->setObject("DefaultMultitouchProperties", mp);
+
     pogo_personality_set_string(
         pluginTypes, "0516B563-B15B-11DA-96EB-0014519758EF",
         "AppleMultitouchDriver.kext/Contents/PlugIns/MultitouchHID.plugin");
@@ -1828,6 +1886,9 @@ static bool pogo_install_trackpad_personality()
 
     added = gIOCatalogue->addDrivers(array, true);
     personality->release();
+    mp->release();
+    usagePair->release();
+    usagePairs->release();
     productIDs->release();
     pluginTypes->release();
     array->release();
@@ -1838,12 +1899,6 @@ void load_native_trackpad_kext()
 {
     if (gPogoNativeKextLoadAttempted) return;
     gPogoNativeKextLoadAttempted = true;
-    /* macOS 27.3 no longer exposes a generic Apple Magic Trackpad parser.
-     * The native AppleMultitouchTrackpadHIDEventDriver personality lives in
-     * AppleTopCaseDriverV2.kext, which is linked into this prelinked kernel
-     * but is not loaded on a non-Apple-topcase board.  Load that Apple kext
-     * through the kernel's own kext manager so its IOHIDInterface
-     * personalities participate in matching the virtual trackpad. */
     const OSReturn multitouch = OSKext::loadKextWithIdentifier(
         "com.apple.driver.AppleMultitouchDriver", false, false,
         kOSKextExcludeNone, kOSKextExcludeNone, nullptr);
@@ -1852,9 +1907,12 @@ void load_native_trackpad_kext()
         "com.apple.driver.AppleTopCaseHIDEventDriver", false, false,
         kOSKextExcludeNone, kOSKextExcludeNone, nullptr);
     gPogoNativeKextLoadResult = (int)topcase;
+    const OSReturn topcaseV2 = OSKext::loadKextWithIdentifier(
+        "com.apple.driver.AppleTopCaseDriverV2", false, false,
+        kOSKextExcludeNone, kOSKextExcludeNone, nullptr);
     gPogoTrackpadPersonalityInstalled = pogo_install_trackpad_personality();
-    TB710FU_LOG("pogo: multigesture load=0x%x topcase load=0x%x personality=%u\n",
-                (unsigned)multitouch, (unsigned)topcase,
+    TB710FU_LOG("pogo: multigesture load=0x%x topcase load=0x%x topcaseV2 load=0x%x personality=%u\n",
+                (unsigned)multitouch, (unsigned)topcase, (unsigned)topcaseV2,
                 gPogoTrackpadPersonalityInstalled ? 1u : 0u);
 }
 
