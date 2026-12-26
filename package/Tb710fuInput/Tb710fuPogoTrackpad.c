@@ -85,6 +85,8 @@ static const uint8_t kTrackpadD9Tail[] = {
     0xBDu, 0x1Eu, 0xE4u, 0x26u
 };
 static const uint8_t kTrackpad7F[] = { 0x7Fu, 0x00u, 0x00u, 0x00u, 0x00u };
+/* Report id plus one payload byte; the ack declares a payload length of 1. */
+static const uint8_t kTrackpad73[] = { 0x73u, 0x01u };
 
 void tb710fu_pogo_tp_init(struct tb710fu_pogo_tp_state *state)
 {
@@ -436,9 +438,10 @@ int tb710fu_pogo_tp_get_report(uint8_t report_id,
              put_byte(out, out_capacity, &position, 0x08u);
         break;
     case 0x73u:
-        /* macOS 27 queries this one-byte capability before it starts
-         * delivering trackpad contacts. */
-        ok = put_byte(out, out_capacity, &position, 0x01u);
+        /* macOS 27 queries this capability before it starts delivering
+         * trackpad contacts.  Like 0x7F the reply is the report id followed
+         * by the one payload byte advertised in the command acknowledgement. */
+        ok = put_bytes(out, out_capacity, &position, kTrackpad73, sizeof(kTrackpad73));
         break;
     case 0xDBu:
         ok = append_configuration(out, out_capacity, &position);

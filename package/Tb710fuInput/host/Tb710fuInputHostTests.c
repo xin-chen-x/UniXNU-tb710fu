@@ -2293,10 +2293,11 @@ static void test_pogo_trackpad_features(void)
     CHECK_EQ(out[52], 0x3Cu);
     CHECK_EQ(out[67], 0x7Fu);
     CHECK_EQ(out[71], 0x00u);
-    /* macOS 27 also asks for the one-byte 0x73 capability. */
+    /* macOS 27 also asks for report 0x73: id plus the one advertised byte. */
     CHECK_EQ(tb710fu_pogo_tp_get_report(0x73u, NULL, 0u, out, sizeof(out), &n), 1);
-    CHECK_EQ(n, 1u);
-    CHECK_EQ(out[0], 0x01u);
+    CHECK_EQ(n, 2u);
+    CHECK_EQ(out[0], 0x73u);
+    CHECK_EQ(out[1], 0x01u);
     CHECK_EQ(tb710fu_pogo_tp_get_report(0x99u, NULL, 0u, out, sizeof(out), &n), 0);
     CHECK_EQ(n, 0u);
     CHECK_EQ(tb710fu_pogo_tp_get_report(0x01u, NULL, 0u, out, sizeof(out), &n), 0);
