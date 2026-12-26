@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.tb710fu.pogo-scroll-agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Applications/TB710FU Pogo Scroll.app/Contents/MacOS/tb710fu-pogo-scroll</string>
+        <string>--config</string>
+        <string>/Library/Application Support/TB710FU/pogo-scroll.conf</string>
+    </array>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>/tmp/tb710fu-pogo-scroll.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/tb710fu-pogo-scroll.log</string>
+</dict>
+</plist>
