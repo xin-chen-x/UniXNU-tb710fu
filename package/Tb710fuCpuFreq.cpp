@@ -606,11 +606,15 @@ void governorThread(void *, wait_result_t) {
         const auto &thermalPol = TbPower::thermalPolicy(mode);
         // Mode-aware SM8650 thermal envelope (Saver: 82/87C, Balanced: 88/92C,
         // Performance: 89/93C) keeps high-FPS gaming uncapped while protecting silicon.
+        // Upstream pl346 additionally drives a smooth linear envelope from CPU TSENS
+        // (tsens0+tsens1) decoupled from GPU die temp (Saver 78..87C, Balanced
+        // 84..92C, Performance 86..94C); fork retains static caps here pending full
+        // CPU-TSENS linear-taper unification.
         static constexpr uint32_t kWarmCapKHz[kDomains] = {
             1900800u, 2649600u, 2956800u, 2649600u
         };
         static constexpr uint32_t kHotCapKHz[kDomains] = {
-            1689600u, 2323200u, 2553600u, 2323200u
+            1689600u, 2515200u, 2803200u, 2515200u
         };
         const uint32_t *thermalCapKHz = (gpuTemp >= thermalPol.cpuHotTemp)
                                             ? kHotCapKHz

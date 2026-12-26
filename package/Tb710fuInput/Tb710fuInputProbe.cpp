@@ -1458,8 +1458,26 @@ TbTouchPacing gPointerPacing = {};
 
 inline uint64_t dynamic_touch_pace_ticks(void)
 {
-    unsigned hz = native_legacy_vblank_hz ? native_legacy_vblank_hz() : 0u;
-    if (hz < 30u || hz > 480u) hz = 120u;
+    static uint32_t overrideHz = 0u;
+    static bool overrideChecked = false;
+    if (!overrideChecked) {
+        uint32_t parsed = 0u;
+        if (PE_parse_boot_argn("tb710fu-touch-hz", &parsed, sizeof(parsed)) &&
+            parsed >= 30u && parsed <= 240u) {
+            overrideHz = parsed;
+        }
+        overrideChecked = true;
+    }
+    unsigned paceHz = overrideHz;
+    if (!paceHz) {
+        unsigned vblankHz = native_legacy_vblank_hz ? native_legacy_vblank_hz() : 0u;
+        if (vblankHz < 30u || vblankHz > 480u) vblankHz = 120u;
+        // Cap continuous drag HID pacing at <= 120 Hz (1x on <=120 Hz panels, 120 Hz on 144 Hz)
+        // so Catalyst/PlayCover/AppKit main threads are not flooded at 240 Hz while keeping
+        // touch-down/up transitions immediate via topologyChanged.
+        paceHz = (vblankHz > 120u) ? 120u : vblankHz;
+    }
+    unsigned hz = paceHz;
     uint64_t ticks = 0u;
     nanoseconds_to_absolutetime(1000000000ull / hz, &ticks);
     return ticks;
@@ -2137,7 +2155,7 @@ void touch_loop(void)
         const uint64_t now = mach_absolute_time();
         if (count > 0) {
             lastContact = now;
-            IOSleep(2);
+            IOSleep(5);
         } else {
             // A following tap can arrive before the next display frame. Return to the
             // ordinary idle poll after the gesture burst ends.

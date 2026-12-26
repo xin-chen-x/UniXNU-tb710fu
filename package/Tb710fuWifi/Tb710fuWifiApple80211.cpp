@@ -1059,7 +1059,7 @@ void trafficLog(void *, wait_result_t) {
           static_cast<unsigned long long>(control.accepted), static_cast<unsigned long long>(control.dispatched), control.last_operation, control.last_status);
     }
     if (st.state != NW_STA_UP) continue;
-    check_input(); if (second % 10 == 0) log_traffic();
+    check_input(); if (second % 300 == 0) log_traffic();
   }
 }
 

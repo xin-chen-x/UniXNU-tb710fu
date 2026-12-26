@@ -57,8 +57,8 @@ constexpr ThermalPolicy thermalPolicies[] = {
     {840, 910, 860, 935, 6u, 4u, 880, 920},
     // Saver (1): cooler envelope for lower skin temp & battery preservation
     {780, 860, 810, 935, 4u, 3u, 820, 870},
-    // Performance (2): sustained high-FPS gaming envelope (verified pl287 MCPE)
-    {850, 925, 885, 935, 6u, 5u, 890, 930},
+    // Performance (2): sustained high-FPS gaming envelope with smoother 87..93 C taper
+    {870, 930, 895, 940, 8u, 6u, 900, 940},
 };
 
 constexpr const ThermalPolicy &thermalPolicy(int mode) {
