@@ -23,6 +23,7 @@
 #include "Tb710fuPogoGesture.h"
 #include "Tb710fuPogoMomentum.h"
 #include "Tb710fuPogoScroll.h"
+#include "Tb710fuPogoTrackpad.h"
 #include "Tb710fuPogoWire.h"
 #include "Tb710fuSpmi.h"
 #include "Tb710fuTracker.h"
@@ -2010,6 +2011,337 @@ static void test_pogo_wire(void)
     CHECK(!tb710fu_pogo_lease_active(&lease, t + 700000000ull));
 }
 
+static void mt2_decode_finger(const uint8_t *finger, int *x, int *y,
+                              unsigned *type, unsigned *state,
+                              unsigned *identifier, unsigned *angle)
+{
+    int decoded_x = (int)((unsigned)finger[0] | ((unsigned)(finger[1] & 0x1Fu) << 8));
+    int decoded_y = (int)(((unsigned)finger[1] >> 5) | ((unsigned)finger[2] << 3) |
+                          ((unsigned)(finger[3] & 0x03u) << 11));
+    if (decoded_x & 0x1000) decoded_x -= 0x2000;
+    if (decoded_y & 0x1000) decoded_y -= 0x2000;
+    *x = decoded_x;
+    *y = decoded_y;
+    *type = (finger[3] >> 2) & 0x07u;
+    *state = (finger[3] >> 5) & 0x07u;
+    *identifier = finger[8] & 0x0Fu;
+    *angle = (finger[8] >> 5) & 0x07u;
+}
+
+static void mt2_contact(struct tb710fu_pogo_tp_contact *contact, unsigned id,
+                        unsigned tip, unsigned x, unsigned y)
+{
+    contact->id = (uint8_t)id;
+    contact->tip = (uint8_t)tip;
+    contact->x = (uint16_t)x;
+    contact->y = (uint16_t)y;
+}
+
+static void test_pogo_trackpad_descriptor(void)
+{
+    static const uint8_t touchpad_collection[] = {
+        0x05u, 0x0Du, 0x09u, 0x05u, 0xA1u, 0x01u
+    };
+
+    CHECK_EQ(tb710fu_pogo_tp_descriptor_bytes, 110u);
+    CHECK_EQ(tb710fu_hid_report_bits(tb710fu_pogo_tp_descriptor,
+                                     tb710fu_pogo_tp_descriptor_bytes, 0x02u),
+             TB710FU_MT2_FIRST_PAYLOAD_BITS);
+    CHECK_EQ(tb710fu_hid_report_bits(tb710fu_pogo_tp_descriptor,
+                                     tb710fu_pogo_tp_descriptor_bytes, 0x3Fu),
+             16u * 8u);
+    CHECK_EQ(tb710fu_hid_report_bits(tb710fu_pogo_tp_descriptor,
+                                     tb710fu_pogo_tp_descriptor_bytes, 0x44u),
+             0x056Bu * 8u);
+    CHECK(contains_bytes(tb710fu_pogo_tp_descriptor,
+                         tb710fu_pogo_tp_descriptor_bytes,
+                         touchpad_collection, sizeof(touchpad_collection)));
+}
+
+static void test_pogo_trackpad_reports(void)
+{
+    struct tb710fu_pogo_tp_state state;
+    struct tb710fu_pogo_tp_contact contacts[4];
+    struct tb710fu_pogo_tp_report reports[TB710FU_POGO_TP_MAX_REPORTS];
+    int x, y;
+    unsigned type, finger_state, identifier, angle;
+    unsigned n;
+    uint64_t t = 1000000000ull;
+
+    tb710fu_pogo_tp_init(&state);
+    mt2_contact(&contacts[0], 3u, 1u, 0u, 0u);
+    n = tb710fu_pogo_tp_feed(&state, t, contacts, 1u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(reports[0].length, 21u);
+    CHECK_EQ(reports[0].bytes[0], 0x02u);
+    CHECK_EQ(reports[0].bytes[1], 0u);
+    CHECK_EQ(reports[0].bytes[7], 0x03u);
+    CHECK_EQ(reports[0].bytes[8], 0x31u);
+    CHECK_EQ(reports[0].bytes[9], 0x04u);   /* 0 ms, bit 2 set */
+    CHECK_EQ(reports[0].bytes[10], 0u);
+    CHECK_EQ(reports[0].bytes[11], 0u);
+    CHECK_EQ(reports[0].bytes[12], 0x1Du);
+    CHECK_EQ(reports[0].bytes[13], 0x70u);
+    CHECK_EQ(reports[0].bytes[14], 0x45u);
+    CHECK_EQ(reports[0].bytes[15], 0x69u);  /* type 2, Start */
+    CHECK_EQ(reports[0].bytes[16], 20u);
+    CHECK_EQ(reports[0].bytes[17], 20u);
+    CHECK_EQ(reports[0].bytes[18], 10u);
+    CHECK_EQ(reports[0].bytes[19], 5u);
+    CHECK_EQ(reports[0].bytes[20], 0x84u);  /* identifier 4, angle 4 */
+    mt2_decode_finger(&reports[0].bytes[12], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(x, -4067);
+    CHECK_EQ(y, 2603);
+    CHECK_EQ(type, TB710FU_MT2_FINGER_INDEX);
+    CHECK_EQ(finger_state, TB710FU_MT2_STATE_START);
+    CHECK_EQ(identifier, 4u);
+    CHECK_EQ(angle, 4u);
+    CHECK_EQ(state.active, (uint16_t)(1u << 3));
+
+    /* Moving the same contact stays Active and reaches the upper logical edge. */
+    mt2_contact(&contacts[0], 3u, 1u, TB710FU_POGO_TP_X_MAX, TB710FU_POGO_TP_Y_MAX);
+    n = tb710fu_pogo_tp_feed(&state, t + 100000000ull, contacts, 1u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(reports[0].length, 21u);
+    CHECK_EQ(reports[0].bytes[9], 0x24u);  /* 100 ms */
+    CHECK_EQ(reports[0].bytes[10], 0x03u);
+    CHECK_EQ(reports[0].bytes[15], 0x8Au);  /* type 2, Active */
+    mt2_decode_finger(&reports[0].bytes[12], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(x, 4067);
+    CHECK_EQ(y, -2603);
+    CHECK_EQ(finger_state, TB710FU_MT2_STATE_ACTIVE);
+
+    /* A second contact gets the middle-finger type and starts while the first
+     * stays active. */
+    mt2_contact(&contacts[1], 5u, 1u, 1605u, 939u);
+    n = tb710fu_pogo_tp_feed(&state, t + 200000000ull, contacts, 2u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(reports[0].length, 30u);
+    mt2_decode_finger(&reports[0].bytes[12], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(finger_state, TB710FU_MT2_STATE_ACTIVE);
+    mt2_decode_finger(&reports[0].bytes[21], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(type, TB710FU_MT2_FINGER_INDEX + 1u);
+    CHECK_EQ(finger_state, TB710FU_MT2_STATE_START);
+    CHECK_EQ(identifier, 6u);
+    CHECK_EQ(x, -1);
+    CHECK_EQ(y, 1);
+
+    /* Dropping one contact from the frame appends a zero-sized Stop record at
+     * its last known position; the remaining contact stays Active. */
+    n = tb710fu_pogo_tp_feed(&state, t + 300000000ull, &contacts[1], 1u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(reports[0].length, 30u);
+    CHECK_EQ(reports[0].bytes[7], 0x03u);
+    mt2_decode_finger(&reports[0].bytes[12], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(identifier, 6u);
+    CHECK_EQ(finger_state, TB710FU_MT2_STATE_ACTIVE);
+    mt2_decode_finger(&reports[0].bytes[21], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(identifier, 4u);
+    CHECK_EQ(finger_state, TB710FU_MT2_STATE_STOP);
+    CHECK_EQ(x, 4067);
+    CHECK_EQ(y, -2603);
+    CHECK_EQ(reports[0].bytes[25], 0u);
+    CHECK_EQ(reports[0].bytes[26], 0u);
+    CHECK_EQ(reports[0].bytes[27], 0u);
+    CHECK_EQ(reports[0].bytes[28], 0u);
+    CHECK_EQ(state.active, (uint16_t)(1u << 5));
+
+    /* The hardware's own Tip=0 release record drives the full lift sequence. */
+    mt2_contact(&contacts[0], 5u, 0u, 1605u, 939u);
+    n = tb710fu_pogo_tp_feed(&state, t + 400000000ull, contacts, 1u, 0u, reports);
+    CHECK_EQ(n, TB710FU_POGO_TP_MAX_REPORTS);
+    CHECK_EQ(reports[0].length, 21u);
+    CHECK_EQ(reports[0].bytes[7], 0x02u);
+    CHECK_EQ(reports[0].bytes[9], 0x84u);   /* 400 ms */
+    CHECK_EQ(reports[0].bytes[10], 0x0Cu);
+    mt2_decode_finger(&reports[0].bytes[12], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(type, TB710FU_MT2_FINGER_INDEX + 1u);
+    CHECK_EQ(finger_state, TB710FU_MT2_STATE_STOP);
+    CHECK_EQ(identifier, 6u);
+    CHECK_EQ(reports[0].bytes[16], 0u);
+    CHECK_EQ(reports[0].bytes[17], 0u);
+    CHECK_EQ(reports[0].bytes[18], 0u);
+    CHECK_EQ(reports[0].bytes[19], 0u);
+    CHECK_EQ(reports[1].length, 21u);
+    CHECK_EQ(reports[1].bytes[9], 0xD4u);   /* 410 ms */
+    CHECK_EQ(reports[1].bytes[15], reports[0].bytes[15]);
+    mt2_decode_finger(&reports[2].bytes[12], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(type, TB710FU_MT2_FINGER_UNDEFINED);
+    CHECK_EQ(finger_state, TB710FU_MT2_STATE_INACTIVE);
+    CHECK_EQ(reports[2].bytes[9], 0xD4u);
+    CHECK_EQ(reports[2].length, 21u);
+    CHECK_EQ(reports[3].length, TB710FU_MT2_HEADER_BYTES);
+    CHECK_EQ(reports[3].bytes[7], 0x02u);
+    CHECK_EQ(reports[3].bytes[9], 0x24u);   /* 420 ms */
+    CHECK_EQ(reports[3].bytes[10], 0x0Du);
+    CHECK_EQ(state.active, 0u);
+    CHECK_EQ(state.finger_type[5], 0u);
+
+    /* Repeated release entries for an already lifted id produce no report. */
+    mt2_contact(&contacts[0], 5u, 0u, 1605u, 939u);
+    n = tb710fu_pogo_tp_feed(&state, t + 500000000ull, contacts, 1u, 0u, reports);
+    CHECK_EQ(n, 0u);
+
+    /* Button-only edges are header-only reports. */
+    tb710fu_pogo_tp_init(&state);
+    n = tb710fu_pogo_tp_feed(&state, t, NULL, 0u, 1u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(reports[0].length, TB710FU_MT2_HEADER_BYTES);
+    CHECK_EQ(reports[0].bytes[1], 1u);
+    CHECK_EQ(reports[0].bytes[7], 0x03u);
+    CHECK_EQ(tb710fu_pogo_tp_feed(&state, t + 1000000ull, NULL, 0u, 1u, reports), 0u);
+    n = tb710fu_pogo_tp_feed(&state, t + 2000000ull, NULL, 0u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(reports[0].bytes[1], 0u);
+    CHECK_EQ(reports[0].bytes[7], 0x02u);
+    CHECK_EQ(reports[0].bytes[9], 0x14u);   /* 2 ms */
+
+    /* A physical click with an active contact raises its pressure. */
+    tb710fu_pogo_tp_init(&state);
+    mt2_contact(&contacts[0], 7u, 1u, 1605u, 939u);
+    n = tb710fu_pogo_tp_feed(&state, t, contacts, 1u, 1u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(reports[0].length, 21u);
+    CHECK_EQ(reports[0].bytes[1], 1u);
+    CHECK_EQ(reports[0].bytes[7], 0x03u);
+    CHECK_EQ(reports[0].bytes[19], 120u);
+    n = tb710fu_pogo_tp_feed(&state, t + 10000000ull, NULL, 0u, 0u, reports);
+    CHECK_EQ(n, TB710FU_POGO_TP_MAX_REPORTS);
+    CHECK_EQ(reports[0].bytes[1], 0u);
+    CHECK_EQ(reports[0].bytes[7], 0x02u);
+
+    /* Cancel flushes active contacts exactly once. */
+    tb710fu_pogo_tp_init(&state);
+    mt2_contact(&contacts[0], 1u, 1u, 1605u, 939u);
+    CHECK_EQ(tb710fu_pogo_tp_feed(&state, t, contacts, 1u, 0u, reports), 1u);
+    n = tb710fu_pogo_tp_cancel(&state, t + 1000000ull, reports);
+    CHECK(n >= 1u);
+    CHECK_EQ(state.active, 0u);
+    CHECK_EQ(tb710fu_pogo_tp_cancel(&state, t + 2000000ull, reports), 0u);
+
+    /* Out-of-range raw coordinates clamp to the logical surface. */
+    tb710fu_pogo_tp_init(&state);
+    mt2_contact(&contacts[0], 2u, 1u, 65535u, 65535u);
+    CHECK_EQ(tb710fu_pogo_tp_feed(&state, t, contacts, 1u, 0u, reports), 1u);
+    mt2_decode_finger(&reports[0].bytes[12], &x, &y, &type, &finger_state,
+                      &identifier, &angle);
+    CHECK_EQ(x, 4067);
+    CHECK_EQ(y, -2603);
+}
+
+static void test_pogo_trackpad_features(void)
+{
+    uint8_t out[160];
+    uint8_t cache[160];
+    uint8_t request[4];
+    size_t n = 0u;
+    size_t cached_len = 0u;
+
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0xD1u, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 2u);
+    CHECK_EQ(out[0], 0xD1u);
+    CHECK_EQ(out[1], 0x81u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0xD3u, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 13u);
+    CHECK_EQ(out[0], 0xD3u);
+    CHECK_EQ(out[1], 0x01u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0xD0u, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 16u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0xA1u, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 7u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0x7Fu, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 5u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0xC8u, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 2u);
+    CHECK_EQ(out[1], 0x08u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0x02u, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 2u);
+    CHECK_EQ(out[0], 0x02u);
+    CHECK_EQ(out[1], 0x01u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0x00u, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 2u);
+    CHECK_EQ(out[0], 0x00u);
+    CHECK_EQ(out[1], 0x01u);
+
+    /* Sensor surface description uses the physical Pogo area, 87.0 x 49.0 mm. */
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0xD9u, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 17u);
+    CHECK_EQ(out[0], 0xD9u);
+    CHECK_EQ(out[1], 0x66u);
+    CHECK_EQ(out[2], 0x03u);
+    CHECK_EQ(out[5], 0xEAu);
+    CHECK_EQ(out[6], 0x01u);
+    CHECK_EQ(out[9], 0x44u);
+    CHECK_EQ(out[16], 0x26u);
+
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0xDBu, NULL, 0u, out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 72u);
+    CHECK_EQ(out[0], 0xDBu);
+    CHECK_EQ(out[1], 0x01u);
+    CHECK_EQ(out[2], 0x02u);
+    CHECK_EQ(out[3], 0x00u);
+    CHECK_EQ(out[50], 0xD9u);
+    CHECK_EQ(out[51], 0x66u);
+    CHECK_EQ(out[52], 0x03u);
+    CHECK_EQ(out[67], 0x7Fu);
+    CHECK_EQ(out[71], 0x00u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0x99u, NULL, 0u, out, sizeof(out), &n), 0);
+    CHECK_EQ(n, 0u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0x01u, NULL, 0u, out, sizeof(out), &n), 0);
+
+    /* Feature command received with report id 0x01; its reply is served by a
+     * later getReport(0x01). */
+    request[0] = 0x01u;
+    request[1] = 0xD3u;
+    request[2] = 0u;
+    request[3] = 0u;
+    CHECK_EQ(tb710fu_pogo_tp_make_reply(request, sizeof(request),
+                                        cache, sizeof(cache), &cached_len), 1);
+    CHECK_EQ(cached_len, 5u);
+    CHECK_EQ(cache[0], 0x01u);
+    CHECK_EQ(cache[1], 0xD3u);
+    CHECK_EQ(cache[2], 0x00u);
+    CHECK_EQ(cache[3], 0x0Cu);
+    CHECK_EQ(cache[4], 0x00u);
+    CHECK_EQ(tb710fu_pogo_tp_get_report(0x01u, cache, cached_len,
+                                       out, sizeof(out), &n), 1);
+    CHECK_EQ(n, 5u);
+    CHECK(memcmp(out, cache, 5u) == 0);
+
+    request[1] = 0xDBu;
+    CHECK_EQ(tb710fu_pogo_tp_make_reply(request, sizeof(request),
+                                        cache, sizeof(cache), &cached_len), 1);
+    CHECK_EQ(cached_len, 5u);
+    CHECK_EQ(cache[3], 0x49u);
+    request[1] = 0xD9u;
+    CHECK_EQ(tb710fu_pogo_tp_make_reply(request, sizeof(request),
+                                        cache, sizeof(cache), &cached_len), 1);
+    CHECK_EQ(cached_len, 17u);
+    CHECK_EQ(cache[0], 0xD9u);
+    CHECK_EQ(cache[1], 0x66u);
+    CHECK_EQ(cache[5], 0xEAu);
+    request[1] = 0x7Fu;
+    CHECK_EQ(tb710fu_pogo_tp_make_reply(request, sizeof(request),
+                                        cache, sizeof(cache), &cached_len), 1);
+    CHECK_EQ(cached_len, 5u);
+    CHECK_EQ(cache[1], 0x7Fu);
+    request[1] = 0x55u;
+    CHECK_EQ(tb710fu_pogo_tp_make_reply(request, sizeof(request),
+                                        cache, sizeof(cache), &cached_len), 0);
+    CHECK_EQ(cached_len, 0u);
+    CHECK_EQ(tb710fu_pogo_tp_make_reply(request, 1u, cache, sizeof(cache), &cached_len), 0);
+    CHECK_EQ(tb710fu_pogo_tp_make_reply(request, sizeof(request),
+                                        cache, 4u, &cached_len), 0);
+}
+
 int main(void)
 {
     test_backlight_panel();
@@ -2027,6 +2359,9 @@ int main(void)
     test_pogo_keyboard_descriptor();
     test_pogo_momentum();
     test_pogo_wire();
+    test_pogo_trackpad_descriptor();
+    test_pogo_trackpad_reports();
+    test_pogo_trackpad_features();
 
     if (g_failures) {
         printf("FAILED %d of %d checks\n", g_failures, g_checks);

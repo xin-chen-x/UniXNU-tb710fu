@@ -39,12 +39,13 @@ SOURCES = [PACKAGE / name for name in (
     'Tb710fuHid.c',
     'Tb710fuSpmi.c',
     'Tb710fuKeys.c',
+    'Tb710fuPogoTrackpad.c',
 )]
 HEADERS = [PACKAGE / name for name in (
     'Tb710fuInputHardware.h', 'Tb710fuInputConfig.h', 'Tb710fuInputHidSlots.h',
     'Tb710fuMem.h', 'Tb710fuGeni.h', 'Tb710fuBacklightCore.h', 'Tb710fuNvt.h', 'Tb710fuNvtFirmware.h',
     'Tb710fuPogoGesture.h', 'Tb710fuPogoScroll.h', 'Tb710fuPogoMomentum.h',
-    'Tb710fuPogoWire.h',
+    'Tb710fuPogoTrackpad.h', 'Tb710fuPogoWire.h',
     'Tb710fuTracker.h', 'Tb710fuHid.h', 'Tb710fuSpmi.h', 'Tb710fuKeys.h',
 )]
 KERNEL_IMAGE = DEVICE / '.local/prelink-kernel.macho'
@@ -210,14 +211,34 @@ def check_probe_contract():
             'TB710FU_POGO_LED_LOCAL_WINDOW_NS' in text and
             'gPogoLedLocalToggleNs' in text and
             '(led & ~TB710FU_HID_KEYBOARD_LED_CAPS)' in text),
-        # The momentum tail is only useful if the probe feeds it the scroll
-        # counts, releases it on lift and actually submits the decaying counts.
-        'pogo_scroll_momentum': (
-            'tb710fu_pogo_momentum_track(&gPogoMomentum, now,' in text and
-            'tb710fu_pogo_momentum_release(&gPogoMomentum, now)' in text and
-            'tb710fu_pogo_momentum_step(&gPogoMomentum, now, &momX, &momY)' in text and
-            'tb710fu_pogo_momentum_cancel(&gPogoMomentum)' in text and
-            'pogo_mouse_submit(0u, 0, 0, momY, momX)' in text),
+        # Native path: absolute Pogo frames must reach the Magic Trackpad 2
+        # report generator and the new virtual HID device.  When the daemon
+        # lease takes over, the active contacts have to be released first.
+        'pogo_native_trackpad': (
+            'tb710fu_pogo_tp_feed(' in text and
+            'pogo_trackpad_submit(&reports[r])' in text and
+            'tb710fu_pogo_tp_cancel(&pogoTrackpad, at_ns, reports)' in text and
+            'tb710fu_pogo_tp_init(&pogoTrackpad);' in text and
+            'if (!userScroll) {' in text and
+            'if (pogoTrackpad.active != 0u) flushTrackpad(now);' in text),
+        'pogo_native_identity': (
+            'kHidPogoTrackpad' in text and
+            'create_hid_device("Magic Trackpad 2", 0x01u, 0x02u, 0x05ACu, 0x0281u,' in text and
+            'device->setProperty("Product", "Magic Trackpad 2");' in text and
+            'device->setProperty("Manufacturer", "Apple Inc.");' in text and
+            'device->setProperty("Transport", "I2C");' in text and
+            'device->setProperty("VersionNumber", 0x0804, 32);' in text and
+            'gPogoTrackpadDevice' in text),
+        'pogo_native_feature_reports': (
+            'tb710fu_pogo_tp_get_report(report_id,' in text and
+            'tb710fu_pogo_tp_make_reply(request' in text and
+            'gPogoTrackpadGetReply' in text and
+            'gPogoTrackpadGetReplyValid' in text),
+        # The old in-kernel wheel momentum must not duplicate the native stack
+        # or the userland daemon.
+        'pogo_no_legacy_momentum_injection': (
+            'pogo_mouse_submit(0u, 0, 0, momY, momX)' not in text and
+            'tb710fu_pogo_momentum_step(&gPogoMomentum, now, &momX, &momY)' not in text),
     }
     failed = [name for name, passed in checks.items() if not passed]
     if failed:
