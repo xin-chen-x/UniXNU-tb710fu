@@ -232,6 +232,10 @@ def check_probe_contract():
             'device->setProperty("MTEventSource", kOSBooleanTrue);' in text and
             'kind != kHidAls && kind != kHidTouchCtrl && kind != kHidPogoTrackpad' in text and
             'device->setProperty("VersionNumber", 0x0804, 32);' in text and
+            'kHidSlotNewTransportString' in text and
+            'hid_new_transport_string' in text and
+            'kHidSlotNewSerialNumberString' in text and
+            'hid_new_location_id_number' in text and
             'gPogoTrackpadDevice' in text),
         'pogo_native_feature_reports': (
             'tb710fu_pogo_tp_get_report(report_id,' in text and

@@ -63,6 +63,7 @@ extern "C" uint32_t tb710fu_rpmh_irq_update(uintptr_t address, uint32_t mask, ui
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
@@ -601,6 +602,15 @@ constexpr unsigned kHidSlotNewVendorId  = 278u;
 constexpr unsigned kHidSlotNewProductId = 279u;
 constexpr unsigned kHidSlotGetReport    = 286u;
 constexpr unsigned kHidSlotSetReport    = 287u;
+/* Additional IOHIDDevice identity getters used by the native trackpad.  Their
+ * slots were resolved from the same vtable table by hashing these mangled
+ * names (see scripts/build-tb710fu-input.py NAMED_SLOTS). */
+constexpr unsigned kHidSlotNewTransportString    = 275u;
+constexpr unsigned kHidSlotNewManufacturerString = 276u;
+constexpr unsigned kHidSlotNewProductString      = 277u;
+constexpr unsigned kHidSlotNewVersionNumber      = 280u;
+constexpr unsigned kHidSlotNewSerialNumberString = 295u;
+constexpr unsigned kHidSlotNewLocationIDNumber   = 296u;
 
 uint32_t gAlsLastMlux = 50000u;
 uint32_t gAlsReportIntervalMs = 200u;
@@ -609,6 +619,12 @@ IOReturn hid_new_report_descriptor(const void *self, IOMemoryDescriptor **out);
 const OSMetaClass *hid_get_meta_class(const void *self);
 OSNumber *hid_new_vendor_id_number(const void *self);
 OSNumber *hid_new_product_id_number(const void *self);
+OSString *hid_new_transport_string(const void *self);
+OSString *hid_new_manufacturer_string(const void *self);
+OSString *hid_new_product_string(const void *self);
+OSString *hid_new_serial_number_string(const void *self);
+OSNumber *hid_new_version_number(const void *self);
+OSNumber *hid_new_location_id_number(const void *self);
 IOReturn hid_get_report(const void *self, IOMemoryDescriptor *report, uint32_t reportType, uint32_t options);
 IOReturn hid_set_report(const void *self, IOMemoryDescriptor *report, uint32_t reportType, uint32_t options);
 
@@ -656,6 +672,18 @@ bool adopt_vtable(::IOService *device, uint64_t *table, HidDeviceKind kind)
     install_hid_override(table, TB710FU_HID_SLOT_NEW_REPORT_DESC, (void *)&hid_new_report_descriptor);
     install_hid_override(table, kHidSlotNewVendorId, (void *)&hid_new_vendor_id_number);
     install_hid_override(table, kHidSlotNewProductId, (void *)&hid_new_product_id_number);
+    if (kind == kHidPogoTrackpad) {
+        /* The family publishes these values to both the device and its
+         * IOHIDInterface nubs.  The native trackpad personality matches the
+         * interface on Transport=FIFO, so returning the identity through the
+         * real getters is required in addition to the device properties. */
+        install_hid_override(table, kHidSlotNewTransportString, (void *)&hid_new_transport_string);
+        install_hid_override(table, kHidSlotNewManufacturerString, (void *)&hid_new_manufacturer_string);
+        install_hid_override(table, kHidSlotNewProductString, (void *)&hid_new_product_string);
+        install_hid_override(table, kHidSlotNewVersionNumber, (void *)&hid_new_version_number);
+        install_hid_override(table, kHidSlotNewSerialNumberString, (void *)&hid_new_serial_number_string);
+        install_hid_override(table, kHidSlotNewLocationIDNumber, (void *)&hid_new_location_id_number);
+    }
     if (kind == kHidAls || kind == kHidTrackpad || kind == kHidTouchCtrl ||
         kind == kHidPogoTrackpad) {
         install_hid_override(table, kHidSlotGetReport, (void *)&hid_get_report);
@@ -835,6 +863,36 @@ OSNumber *hid_new_vendor_id_number(const void *self)
         vid = 0x27C6u;
     }
     return OSNumber::withNumber(vid, 32);
+}
+
+OSString *hid_new_transport_string(const void *)
+{
+    return OSString::withCString("FIFO");
+}
+
+OSString *hid_new_manufacturer_string(const void *)
+{
+    return OSString::withCString("Apple Inc.");
+}
+
+OSString *hid_new_product_string(const void *)
+{
+    return OSString::withCString("Magic Trackpad 2");
+}
+
+OSString *hid_new_serial_number_string(const void *)
+{
+    return OSString::withCString("TB710FU Magic Trackpad 2");
+}
+
+OSNumber *hid_new_version_number(const void *)
+{
+    return OSNumber::withNumber(0x0804u, 32);
+}
+
+OSNumber *hid_new_location_id_number(const void *)
+{
+    return OSNumber::withNumber(0x14400000u, 32);
 }
 
 void touch_apply_mode_change(uint32_t mode, const char *source);
