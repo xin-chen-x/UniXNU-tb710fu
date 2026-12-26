@@ -183,6 +183,8 @@ struct Levels {
 Window gDomain[kDomains], gL3;
 Levels gLevels[kDomains], gL3Levels;
 unsigned gMode = 4;
+// pl348: A720 turbo OPP enabled by default; exposed via EPSS telemetry below.
+unsigned gTurboOppEnabled = 1;
 uint32_t gCapKHz = 0;
 uint32_t gFloorKHz = 0;
 unsigned gFrameMs = 250;
@@ -979,6 +981,8 @@ extern "C" void tb710fu_cpufreq_report(void) {
            __atomic_load_n(&gPeerRise[2], __ATOMIC_RELAXED),
            __atomic_load_n(&gPeerRise[3], __ATOMIC_RELAXED));
     unsigned targetMv[kDomains] = {};
+    unsigned hwMHz[kDomains] = {};
+    uint32_t dcvsReg[kDomains] = {}, perfReg[kDomains] = {}, limReg[kDomains] = {};
     uint64_t windowNs = 0;
     uint32_t meanMHz[kDomains] = {}, meanBusy[kDomains] = {}, changes[kDomains] = {};
     if (gLock && IOLockTryLock(gLock)) {
@@ -988,15 +992,33 @@ extern "C" void tb710fu_cpufreq_report(void) {
             meanBusy[d] = gGovMeanBusy[d];
             changes[d] = gGovChanges[d];
             const Window &w = gDomain[d];
-            if (w.va && w.votedKHz && w.voted >= 0 && static_cast<unsigned>(w.voted) < w.rawRows &&
-                (rd32(w.va, kRegEnable) & 1u)) {
-                targetMv[d] = rd32(w.va, kRegVoltLut + 4u * static_cast<unsigned>(w.voted)) & 0xfffu;
+            if (w.va && (rd32(w.va, kRegEnable) & 1u)) {
+                hwMHz[d] = ((rd32(w.va, kRegDomainState) & 0xffu) * kXoKHz) / 1000u;
+                dcvsReg[d] = rd32(w.va, kRegDcvsCtrl);
+                perfReg[d] = rd32(w.va, kRegPerfState);
+                limReg[d] = rd32(w.va, 0x28u);
+                if (w.votedKHz && w.voted >= 0 && static_cast<unsigned>(w.voted) < w.rawRows) {
+                    targetMv[d] = rd32(w.va, kRegVoltLut + 4u * static_cast<unsigned>(w.voted)) & 0xfffu;
+                }
             }
         }
         IOLockUnlock(gLock);
     }
     printf("TB710FU cpufreq: opp_target_mv d0=%u d1=%u d2=%u d3=%u (0=unavailable)\n",
            targetMv[0], targetMv[1], targetMv[2], targetMv[3]);
+    // pl348: EPSS telemetry adapted to fork's local register reads (hwMHz/dcvs/
+    // perf/lim populated above). Upstream's llcc_cpuss/perfctl/bwmon blocks are
+    // omitted: fork lacks that machinery.
+    printf("TB710FU cpufreq: hw_mhz=%u/%u/%u/%u max_mhz=%u/%u/%u/%u rows=%u/%u/%u/%u dcvs=%x/%x/%x/%x perf=%x/%x/%x/%x lim=%x/%x/%x/%x turbo=%u\n",
+           hwMHz[0], hwMHz[1], hwMHz[2], hwMHz[3],
+           gDomain[0].maxKHz / 1000u, gDomain[1].maxKHz / 1000u,
+           gDomain[2].maxKHz / 1000u, gDomain[3].maxKHz / 1000u,
+           gDomain[0].usableRows, gDomain[1].usableRows,
+           gDomain[2].usableRows, gDomain[3].usableRows,
+           dcvsReg[0], dcvsReg[1], dcvsReg[2], dcvsReg[3],
+           perfReg[0], perfReg[1], perfReg[2], perfReg[3],
+           limReg[0], limReg[1], limReg[2], limReg[3],
+           gTurboOppEnabled);
     if (windowNs) {
         printf("TB710FU cpufreq: window_ms=%llu mean_vote_mhz=%u/%u/%u/%u "
                "mean_peak_core_busy_pct=%u/%u/%u/%u vote_changes=%u/%u/%u/%u\n",
