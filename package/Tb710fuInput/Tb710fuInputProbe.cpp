@@ -258,6 +258,84 @@ int gPogoNativeKextLoadResult = -1;
 int gPogoMultitouchKextLoadResult = -1;
 bool gPogoTrackpadPersonalityInstalled = false;
 
+/* Field diagnostics for the native trackpad handshake.  These are plain
+ * counters and bounded logs published as device properties, so a failed
+ * bring-up can be diagnosed from ioreg without rebuilding or an external
+ * debugger. */
+uint32_t gPogoTpDiagStats[16];
+uint8_t gPogoTpDiagGet[32u * 4u];
+uint8_t gPogoTpDiagSet[32u * 16u];
+
+static void pogo_tp_diag_publish(uint32_t submitCall = 0u)
+{
+    if (!gPogoTrackpadDevice) return;
+    {
+        OSData *data = OSData::withBytes(gPogoTpDiagStats, sizeof(gPogoTpDiagStats));
+        if (data) {
+            gPogoTrackpadDevice->setProperty("Tb710fuTpDiagStats", data);
+            data->release();
+        }
+    }
+    {
+        uint32_t calls = __atomic_load_n(&gPogoTpDiagStats[8], __ATOMIC_RELAXED);
+        if (calls > 32u) calls = 32u;
+        if (calls != 0u) {
+            OSData *data = OSData::withBytes(gPogoTpDiagGet, calls * 4u);
+            if (data) {
+                gPogoTrackpadDevice->setProperty("Tb710fuTpDiagGet", data);
+                data->release();
+            }
+        }
+    }
+    {
+        uint32_t calls = __atomic_load_n(&gPogoTpDiagStats[9], __ATOMIC_RELAXED);
+        if (calls > 32u) calls = 32u;
+        if (calls != 0u) {
+            OSData *data = OSData::withBytes(gPogoTpDiagSet, calls * 16u);
+            if (data) {
+                gPogoTrackpadDevice->setProperty("Tb710fuTpDiagSet", data);
+                data->release();
+            }
+        }
+    }
+    (void)submitCall;
+}
+
+static void pogo_tp_diag_note_get(uint8_t report_id, uint32_t report_type,
+                                  uint32_t options, IOByteCount length)
+{
+    const uint32_t call = __atomic_fetch_add(&gPogoTpDiagStats[8], 1u, __ATOMIC_RELAXED);
+    gPogoTpDiagStats[12] = report_id;
+    gPogoTpDiagStats[14] = (uint32_t)length;
+    if (call < 32u) {
+        uint8_t *entry = &gPogoTpDiagGet[call * 4u];
+        entry[0] = report_id;
+        entry[1] = (uint8_t)report_type;
+        entry[2] = (uint8_t)(options >> 8);
+        entry[3] = (uint8_t)(length > 255u ? 255u : length);
+    }
+    pogo_tp_diag_publish();
+}
+
+static void pogo_tp_diag_note_set(uint8_t report_id, uint32_t report_type,
+                                  uint32_t options, IOByteCount length,
+                                  const uint8_t *sample, unsigned sample_length)
+{
+    const uint32_t call = __atomic_fetch_add(&gPogoTpDiagStats[9], 1u, __ATOMIC_RELAXED);
+    gPogoTpDiagStats[13] = report_id;
+    if (call < 32u) {
+        uint8_t *entry = &gPogoTpDiagSet[call * 16u];
+        unsigned i;
+        entry[0] = report_id;
+        entry[1] = (uint8_t)report_type;
+        entry[2] = (uint8_t)(options >> 8);
+        entry[3] = (uint8_t)(length > 255u ? 255u : length);
+        for (i = 0u; i < 8u; ++i) entry[4u + i] = i < sample_length ? sample[i] : 0u;
+        for (i = 0u; i < 4u; ++i) entry[12u + i] = 0u;
+    }
+    pogo_tp_diag_publish();
+}
+
 /* OPD Touch Control / Gesture / 6KRO Virtual Keyboard state */
 volatile uint32_t gTouchActiveMode = opd2515_touch::kModeTouch;
 volatile uint32_t gTouchModeSeq = 1u;
@@ -910,6 +988,7 @@ IOReturn hid_get_report(const void *self, IOMemoryDescriptor *report, uint32_t r
         uint8_t answer[160];
         size_t answer_length = 0u;
         const uint8_t report_id = (uint8_t)(options & 0xffu);
+        pogo_tp_diag_note_get(report_id, reportType, options, report->getLength());
         const int found = tb710fu_pogo_tp_get_report(report_id,
                                                      gPogoTrackpadGetReply,
                                                      gPogoTrackpadGetReplyLength,
@@ -1000,6 +1079,15 @@ IOReturn hid_set_report(const void *self, IOMemoryDescriptor *report, uint32_t r
     if ((const void *)self == (const void *)gPogoTrackpadDevice) {
         if (!report) return kIOReturnBadArgument;
         const uint8_t report_id = (uint8_t)(options & 0xffu);
+        {
+            uint8_t sample[8] = {};
+            const IOByteCount available = report->getLength();
+            const IOByteCount take = available < (IOByteCount)sizeof(sample)
+                                         ? available : (IOByteCount)sizeof(sample);
+            if (take != 0u) (void)report->readBytes(0, sample, take);
+            pogo_tp_diag_note_set(report_id, reportType, options, available,
+                                  sample, (unsigned)take);
+        }
         if (report_id != 0x01u) return kIOReturnSuccess;
         const IOByteCount length = report->getLength();
         uint8_t request[128];
@@ -1654,8 +1742,21 @@ void pogo_trackpad_submit(const struct tb710fu_pogo_tp_report *report)
     if (!report || report->length == 0u || report->length > TB710FU_MT2_REPORT_MAX) return;
     if (!gPogoTrackpadReport || !gPogoTrackpadVtableReady || !gPogoTrackpadDevice) return;
     note_hid_interaction();
-    (void)submit_report(gPogoTrackpadDevice, gBuf->pogoTrackpadVtable,
-                        gPogoTrackpadReport, report->bytes, report->length);
+    const uint32_t call = __atomic_add_fetch(&gPogoTpDiagStats[0], 1u, __ATOMIC_RELAXED);
+    const IOReturn result = submit_report(gPogoTrackpadDevice, gBuf->pogoTrackpadVtable,
+                                          gPogoTrackpadReport, report->bytes, report->length);
+    gPogoTpDiagStats[3] = (uint32_t)result;
+    gPogoTpDiagStats[4] = report->length;
+    gPogoTpDiagStats[5] = report->bytes[1];
+    gPogoTpDiagStats[6] = report->bytes[7];
+    gPogoTpDiagStats[7] = report->length > 15u ? report->bytes[15] : 0u;
+    if (result == kIOReturnSuccess) {
+        __atomic_add_fetch(&gPogoTpDiagStats[1], 1u, __ATOMIC_RELAXED);
+    } else {
+        __atomic_add_fetch(&gPogoTpDiagStats[2], 1u, __ATOMIC_RELAXED);
+    }
+    if (call <= 8u || (call & 0xFu) == 0u || result != kIOReturnSuccess)
+        pogo_tp_diag_publish(call);
 }
 
 static void pogo_personality_set_string(OSDictionary *dict, const char *key,
@@ -3213,6 +3314,7 @@ void keys_start(void)
                                          gPogoTrackpadPersonalityInstalled ? 1u : 0u, 32);
         if (start_hid_device(gPogoTrackpadDevice, "Magic Trackpad 2")) {
             gPogoTrackpadReport = IOBufferMemoryDescriptor::withCapacity(TB710FU_MT2_REPORT_MAX, kIODirectionNone);
+            pogo_tp_diag_publish();
             TB710FU_LOG("pogo: native Magic Trackpad 2 HID ready (%p)\n", (void *)gPogoTrackpadDevice);
         } else {
             gPogoTrackpadDevice->release();
