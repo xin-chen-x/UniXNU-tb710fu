@@ -127,18 +127,32 @@ struct encoded_finger {
     uint8_t bytes[TB710FU_MT2_FINGER_BYTES];
 };
 
+/* Steady-state touch field for the logical finger slots.  Real Magic
+ * Trackpad 2 packets carry 0x94 for the first finger and decrement by four
+ * for each further finger. */
+static uint8_t steady_field(unsigned type)
+{
+    unsigned slot = 0u;
+
+    if (type >= TB710FU_MT2_FINGER_INDEX && type <= TB710FU_MT2_FINGER_LAST) {
+        slot = type - TB710FU_MT2_FINGER_INDEX;
+    }
+    return (uint8_t)(TB710FU_MT2_STATE_TRACK - 4u * slot);
+}
+
 static void encode_finger(struct encoded_finger *finger, unsigned id,
-                          uint16_t raw_x, uint16_t raw_y, unsigned type,
-                          unsigned state, unsigned button, int lifted)
+                          uint16_t raw_x, uint16_t raw_y, unsigned field,
+                          unsigned age, unsigned pressure, int lifted)
 {
     const uint16_t x = scale_coordinate(raw_x, TB710FU_POGO_TP_X_MAX, TB710FU_MT2_MAX_X);
     const uint16_t y = scale_coordinate(raw_y, TB710FU_POGO_TP_Y_MAX, TB710FU_MT2_MAX_Y);
     const int16_t signed_x = (int16_t)((int32_t)x - TB710FU_MT2_MAX_X / 2);
     const int16_t signed_y = (int16_t)-((int32_t)y - TB710FU_MT2_MAX_Y / 2);
+    /* The state pattern is ORed into byte 3 bits 2..7, on top of the top
+     * two bits of the signed y coordinate. */
     const uint32_t word = ((uint32_t)signed_x & 0x1FFFu) |
                           (((uint32_t)signed_y & 0x1FFFu) << 13) |
-                          ((type & 0x07u) << 26) |
-                          ((state & 0x07u) << 29);
+                          ((field & 0xFCu) << 24);
     const unsigned identifier = (id % 15u) + 1u;
 
     memset(finger, 0, sizeof(*finger));
@@ -147,10 +161,13 @@ static void encode_finger(struct encoded_finger *finger, unsigned id,
     finger->bytes[2] = (uint8_t)((word >> 16) & 0xFFu);
     finger->bytes[3] = (uint8_t)((word >> 24) & 0xFFu);
     if (!lifted) {
-        finger->bytes[4] = 20u; /* touch major */
-        finger->bytes[5] = 20u; /* touch minor */
-        finger->bytes[6] = 10u; /* size */
-        finger->bytes[7] = button ? 120u : 5u; /* pressure */
+        finger->bytes[4] = 128u; /* touch major */
+        finger->bytes[5] = 128u; /* touch minor */
+        /* Tool size grows as the engine acquires the contact. */
+        finger->bytes[6] = (uint8_t)(age <= 1u ? 0u :
+                                     age == 2u ? 8u :
+                                     age == 3u ? 16u : 32u);
+        finger->bytes[7] = (uint8_t)pressure;
     }
     finger->bytes[8] = (uint8_t)((identifier & 0x0Fu) | (0x04u << 5));
 }
@@ -165,7 +182,7 @@ static void build_report(struct tb710fu_pogo_tp_report *report,
     memset(report, 0, sizeof(*report));
     report->bytes[0] = 0x02u;
     report->bytes[1] = button ? 1u : 0u;
-    report->bytes[7] = (button || active) ? 0x03u : 0x02u;
+    report->bytes[7] = active ? 0x03u : 0x02u;
     report->bytes[8] = 0x31u;
     header_timestamp(report->bytes, at_ns, state->epoch_ns);
     for (i = 0u; i < count; ++i) {
@@ -223,6 +240,20 @@ unsigned tb710fu_pogo_tp_feed(struct tb710fu_pogo_tp_state *state,
     }
     leaving = (uint16_t)(prior & ~next_active);
 
+    /* The engine expects to see a contact settle over several frames: a
+     * zero-size start, a larger dwell frame, then a steady tracking field.
+     * Track how many consecutive frames each raw id has been down. */
+    for (i = 0u; i < TB710FU_POGO_TP_RAW_IDS; ++i) {
+        const uint16_t bit = (uint16_t)(1u << i);
+        if ((next_active & bit) == 0u) {
+            state->age[i] = 0u;
+        } else if ((prior & bit) == 0u || state->age[i] == 0u) {
+            state->age[i] = 1u;
+        } else if (state->age[i] < 4u) {
+            ++state->age[i];
+        }
+    }
+
     /* Keep the old type for Stop records, then release types of contacts that
      * are leaving.  Ids outside the prior active set must not carry stale
      * types into a new gesture. */
@@ -270,11 +301,18 @@ unsigned tb710fu_pogo_tp_feed(struct tb710fu_pogo_tp_state *state,
         const uint16_t bit = (uint16_t)(1u << id);
         if (seen & bit) continue;
         if (next_active & bit) {
+            const unsigned age = state->age[id];
+            const uint8_t type = state->finger_type[id];
+            unsigned field;
+            unsigned pressure;
+
+            if (age <= 1u) field = TB710FU_MT2_STATE_START;
+            else if (age == 2u) field = TB710FU_MT2_STATE_DWELL;
+            else field = steady_field(type);
+            /* Only the first finger reflects a physical click in pressure. */
+            pressure = ((any_active == 0u) && pressed != 0u) ? 120u : 30u;
             encode_finger(&fingers[finger_count], id, contacts[i].x, contacts[i].y,
-                          state->finger_type[id],
-                          ((prior & bit) && old_type[id] != 0u)
-                              ? TB710FU_MT2_STATE_ACTIVE : TB710FU_MT2_STATE_START,
-                          pressed, 0);
+                          field, age, pressure, 0);
             state->last_x[id] = contacts[i].x;
             state->last_y[id] = contacts[i].y;
             any_active = 1u;
@@ -282,7 +320,7 @@ unsigned tb710fu_pogo_tp_feed(struct tb710fu_pogo_tp_state *state,
             ++finger_count;
         } else if ((leaving & bit) && old_type[id] != 0u) {
             encode_finger(&fingers[finger_count], id, contacts[i].x, contacts[i].y,
-                          old_type[id], TB710FU_MT2_STATE_STOP, pressed, 1);
+                          TB710FU_MT2_STATE_STOP, 0u, 0u, 1);
             seen |= bit;
             ++finger_count;
         }
@@ -291,7 +329,7 @@ unsigned tb710fu_pogo_tp_feed(struct tb710fu_pogo_tp_state *state,
         const uint16_t bit = (uint16_t)(1u << i);
         if ((leaving & bit) && !(seen & bit) && old_type[i] != 0u) {
             encode_finger(&fingers[finger_count], i, state->last_x[i], state->last_y[i],
-                          old_type[i], TB710FU_MT2_STATE_STOP, pressed, 1);
+                          TB710FU_MT2_STATE_STOP, 0u, 0u, 1);
             seen |= bit;
             ++finger_count;
         }
@@ -302,20 +340,10 @@ unsigned tb710fu_pogo_tp_feed(struct tb710fu_pogo_tp_state *state,
         build_report(&reports[emitted], state, now_ns, pressed, any_active,
                      fingers, finger_count);
         ++emitted;
-        if (any_active == 0u && pressed == 0u) {
-            /* Stop report, its +10 ms repeat, a report whose leading record is
-             * inactive, then an empty header-only report at +20 ms.  The
-             * timestamps advance with the sequence even though the reports are
-             * delivered together, matching the wire protocol's ordering. */
-            build_report(&reports[emitted], state, now_ns + 10000000ull,
-                         0u, 0u, fingers, finger_count);
-            ++emitted;
-            fingers[0].bytes[3] = (uint8_t)(fingers[0].bytes[3] & 0x03u);
-            build_report(&reports[emitted], state, now_ns + 10000000ull,
-                         0u, 0u, fingers, finger_count);
-            ++emitted;
-            build_report(&reports[emitted], state, now_ns + 20000000ull,
-                         0u, 0u, fingers, 0u);
+        if (any_active == 0u) {
+            /* A lift is the 0xF4 stop records immediately followed by an
+             * empty header-only report, both stamped with this frame. */
+            build_report(&reports[emitted], state, now_ns, pressed, 0u, fingers, 0u);
             ++emitted;
         }
     } else if (pressed != state->last_button) {
