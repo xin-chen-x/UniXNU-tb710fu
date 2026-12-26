@@ -171,14 +171,19 @@ struct SubmitWindow {
 // migrating background task must not unlock maximum L3 / DDR bandwidth.
 struct SustainedLoad {
     unsigned ticks[4];
+    unsigned anyPTicks;
     bool update(const uint64_t busy[4]) {
         bool hot = false;
+        uint64_t maxP = 0;
         for (unsigned d = 1; d < 4; ++d) {
+            if (busy[d] > maxP) maxP = busy[d];
             if (busy[d] < 800) ticks[d] = 0;
-            else if (ticks[d] < 6) ++ticks[d];
-            hot |= ticks[d] == 6;
+            else if (ticks[d] < 2) ++ticks[d];
+            hot |= ticks[d] == 2;
         }
-        return hot;
+        if (maxP < 800) anyPTicks = 0;
+        else if (anyPTicks < 2) ++anyPTicks;
+        return hot || anyPTicks == 2;
     }
 };
 } // namespace TbPower

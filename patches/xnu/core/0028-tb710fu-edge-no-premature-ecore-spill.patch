@@ -1,19 +1,25 @@
 From: TB710FU clean board
-Subject: [PATCH] Prevent premature P->E spill while preserving Edge matrix transitivity
+Subject: [PATCH] Linux-EAS-style P->E overflow gating while preserving Edge transitivity
 
 On SM8650Q-AB (1x A520 E-core + 4x A720 + 1x Cortex-X4 Prime across 4 Edge
-clusters), two defaults in sched_clutch.c caused high-QoS (FIXPRI/FG/IN)
-workloads to prematurely land on cpu0 (A520 @ 2.27 GHz) while leaving P-cores
-including Cortex-X4 under-utilized:
+clusters), default Edge weights (64 us) and the unconditional dst_load == 0
+fast path caused 1T-5T high-QoS workloads to spill onto A520 while P-cores
+were still idle, whereas a static 16000 us P->E weight stalled 6T overflow
+onto A520.
 
-1. sched_edge_migrate_edges_evaluate() returned immediately whenever dst_load
-   was 0, bypassing sce_migration_weight even for heterogeneous P->E edges.
-   Restrict the zero-load fast path to homogeneous edges (P->P / E->E).
-2. P->E used weighted_spill (weight=64 us), triggering spills and steals to the
-   single A520 E-core at just 64 us of load delta. Use a dedicated P->E edge
-   with weight=16000 us while keeping sce_migration_allowed=1 and
-   sce_steal_allowed=1 so sched_edge_config_verify_transitive() passes cleanly.
-   E->P keeps weighted_spill (64 us) so background queues never stall on A520.
+Adopt exact all-P-busy gating (matching Linux EAS/CFS overflow semantics):
+1. Add sched_edge_native_psets_have_idle_cpu() checking the live
+   PROCESSOR_IDLE & recommended_bitmask across a P-pset and its native P peers.
+2. In sched_edge_steal_thread(), prevent an idle E-core from stealing from a
+   P-pset whenever any native P-core is idle; once all 5 P-cores are busy,
+   normal ONLY_EXCESS_LOAD stealing pulls the 6th waiting thread immediately.
+3. In sched_edge_migration_check(), restrict dst_load == 0 to homogeneous
+   edges, block P->E migration while any P-core is idle, and immediately spill
+   to an idle E-core once all 5 P-cores are saturated (even if E-core EWMA
+   dst_load has not decayed to zero).
+4. Set P->E default edge weight to 4000 us with sce_migration_allowed=1 and
+   sce_steal_allowed=1 to satisfy sched_edge_config_verify_transitive() and
+   keep ONLY_EXCESS_LOAD active for steals.
 
 Origin-Commit: none (original)
 Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
@@ -21,8 +27,58 @@ Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
 
 --- a/osfmk/kern/sched_clutch.c
 +++ b/osfmk/kern/sched_clutch.c
-@@ -5994,7 +5994,8 @@
+@@ -5037,6 +5037,23 @@
+ 	return false;
+ }
+ 
++static bool
++sched_edge_native_psets_have_idle_cpu(processor_set_t pset)
++{
++	if ((pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask) != 0) {
++		return true;
++	}
++	bitmap_t peers = pset->native_psets[0];
++	for (int nid = lsb_first(peers); nid >= 0; nid = lsb_next(peers, nid)) {
++		processor_set_t np = pset_for_id(nid);
++		if (np != NULL &&
++		    (np->cpu_state_map[PROCESSOR_IDLE] & np->recommended_bitmask) != 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static thread_t
+ sched_edge_steal_thread(processor_set_t idle_pset, uint64_t candidate_pset_bitmap)
+ {
+@@ -5055,6 +5071,10 @@
+ 		if (prime_pset != PSET_ID_INVALID && steal_from_pset->pset_id == prime_pset &&
+ 		    (steal_from_pset->cpu_state_map[PROCESSOR_IDLE] & steal_from_pset->recommended_bitmask) != 0) {
+ 			continue;
++		}
++		if (idle_pset->pset_type == PSET_AMP_E && steal_from_pset->pset_type == PSET_AMP_P &&
++		    sched_edge_native_psets_have_idle_cpu(steal_from_pset)) {
++			continue;
+ 		}
+ 		bitmap_t migration_allowed_map =
+ 		    os_atomic_load(idle_pset->pset_clutch_root.scr_incoming_migration_allowed[PERMISSIVE_MIGRATION_BUCKET], relaxed);
+@@ -5994,7 +6014,23 @@
  	uint32_t dst_load = shared_rsrc_thread ? (uint32_t)sched_edge_pset_cluster_shared_rsrc_load(dst_pset, shared_rsrc_type) : sched_edge_pset_load_metric(dst_pset, thread->th_sched_bucket);
++	if (!shared_rsrc_thread && preferred_pset_type == PSET_AMP_P && dst_pset->pset_type == PSET_AMP_E) {
++		if (sched_edge_native_psets_have_idle_cpu(preferred_pset)) {
++			return false;
++		}
++		if ((dst_pset->cpu_state_map[PROCESSOR_IDLE] & dst_pset->recommended_bitmask) != 0
++#if CONFIG_SCHED_PERF_ISLANDS
++		    && (sched_edge_crosses_perf_islands(preferred_pset, dst_pset, edge) == false)
++#endif /* CONFIG_SCHED_PERF_ISLANDS */
++		    ) {
++			/* All native P cores are busy and E-core is idle; spill overflow immediately */
++			*selected_pset = dst_pset;
++			*max_edge_delta = preferred_pset_load;
++			return true;
++		}
++	}
  	if (dst_load == 0
 +	    && (dst_pset->pset_type == preferred_pset_type)
  #if CONFIG_SCHED_PERF_ISLANDS
@@ -30,12 +86,12 @@ Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
  	    && (sched_edge_crosses_perf_islands(preferred_pset, dst_pset, edge) == false)
  #endif /* CONFIG_SCHED_PERF_ISLANDS */
  	    ) {
-@@ -6591,11 +6592,12 @@
+@@ -6591,11 +6627,12 @@
  	sched_clutch_edge edge_config_defaults[MAX_PSET_TYPES][MAX_PSET_TYPES];
  	sched_clutch_edge free_spill = (sched_clutch_edge){.sce_migration_weight = 0, .sce_migration_allowed = 1, .sce_steal_allowed = 1};
  	sched_clutch_edge no_spill = (sched_clutch_edge){.sce_migration_weight = 0, .sce_migration_allowed = 0, .sce_steal_allowed = 0};
  	sched_clutch_edge weighted_spill = (sched_clutch_edge){.sce_migration_weight = 64, .sce_migration_allowed = 1, .sce_steal_allowed = 1};
-+	sched_clutch_edge p_to_e_spill = (sched_clutch_edge){.sce_migration_weight = 16000, .sce_migration_allowed = 1, .sce_steal_allowed = 1};
++	sched_clutch_edge p_to_e_spill = (sched_clutch_edge){.sce_migration_weight = 4000, .sce_migration_allowed = 1, .sce_steal_allowed = 1};
  	/* P -> P */
  	edge_config_defaults[PSET_AMP_P][PSET_AMP_P] = free_spill;
  	/* E -> E */
