@@ -41,6 +41,7 @@
 #include "Opd2515KbdProto.h"
 #include "Tb710fuPogoGesture.h"
 #include "Tb710fuPogoMomentum.h"
+#include "Tb710fuPogoWire.h"
 
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *);
 extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
@@ -318,6 +319,56 @@ volatile uint32_t gPenFrames = 0u;
 volatile int32_t gPogoEnabled = 1;
 struct tb710fu_pogo_state gPogoState;
 struct tb710fu_pogo_momentum gPogoMomentum;
+/* Raw telemetry and the lease that lets a userland daemon own two-finger
+ * scrolling.  The probe still runs its own scroll tracker for tap detection
+ * and as the fallback; only the wheel counts and the built-in coast stop
+ * while the lease is live.  The wire block is copied under this lock so a
+ * sysctl reader never sees a half-written sample. */
+struct tb710fu_pogo_wire gPogoScrollWire;
+IOLock *gPogoWireLock = nullptr;
+struct tb710fu_pogo_lease gPogoScrollLease;
+
+static IOLock *pogo_wire_lock(void)
+{
+    IOLock *lock = __atomic_load_n(&gPogoWireLock, __ATOMIC_ACQUIRE);
+    if (lock) return lock;
+    IOLock *fresh = IOLockAlloc();
+    if (!fresh) return nullptr;
+    IOLock *expected = nullptr;
+    if (__atomic_compare_exchange_n(&gPogoWireLock, &expected, fresh, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return fresh;
+    }
+    IOLockFree(fresh);
+    return expected;
+}
+
+static void pogo_wire_publish(uint64_t time_ns, unsigned fingers, uint32_t flags,
+                              int32_t x, int32_t y)
+{
+    IOLock *lock = pogo_wire_lock();
+    struct tb710fu_pogo_sample sample = {};
+    if (!lock) return;
+    sample.time_ns = time_ns;
+    sample.x = x;
+    sample.y = y;
+    sample.fingers = (uint16_t)fingers;
+    sample.flags = (uint16_t)flags;
+    IOLockLock(lock);
+    (void)tb710fu_pogo_wire_ensure(&gPogoScrollWire);
+    (void)tb710fu_pogo_wire_append(&gPogoScrollWire, &sample);
+    IOLockUnlock(lock);
+}
+
+static void pogo_wire_bump_generation(void)
+{
+    IOLock *lock = pogo_wire_lock();
+    if (!lock) return;
+    IOLockLock(lock);
+    tb710fu_pogo_wire_bump_generation(&gPogoScrollWire);
+    IOLockUnlock(lock);
+}
+
 /* Last LED output byte macOS sent to the virtual keyboard (bit 1 = Caps Lock).
  * The Pogo thread owns the UART and forwards changes to the keyboard
  * firmware. */
@@ -2998,6 +3049,7 @@ void keys_start(void)
                 __atomic_store_n(&gPogoLedState, 0u, __ATOMIC_RELEASE);
                 __atomic_store_n(&gPogoLedLocalToggleNs, 0u, __ATOMIC_RELEASE);
                 tb710fu_pogo_momentum_reset(&gPogoMomentum);
+                pogo_wire_bump_generation();
             };
 
             while (!gStop) {
@@ -3012,6 +3064,8 @@ void keys_start(void)
                 }
                 gPogoState.attached = nowAttached;
                 const uint64_t now = now_ns();
+                const bool userScroll =
+                    tb710fu_pogo_lease_active(&gPogoScrollLease, now) != 0;
                 if (nowAttached && !wasAttached) {
                     wasAttached = true;
                     resetSession();
@@ -3209,6 +3263,26 @@ void keys_start(void)
                                             tb710fu_pogo_momentum_cancel(&gPogoMomentum);
                                         }
 
+                                        /* Publish every touch frame, including
+                                         * release and three-finger frames, so the
+                                         * userland engine follows gesture state
+                                         * without guessing from wheel counts. */
+                                        {
+                                            int32_t cx = 0, cy = 0;
+                                            uint32_t sampleFlags = 0u;
+                                            if (activeCount >= 2u) {
+                                                cx = (actX[0] + actX[1]) / 2;
+                                                cy = (actY[0] + actY[1]) / 2;
+                                            }
+                                            if (activeCount >= 2u && !pogoGest.suppress)
+                                                sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_SCROLL;
+                                            if (pogoGest.suppress)
+                                                sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_SUPPRESSED;
+                                            if (outButtons != 0u)
+                                                sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_BUTTON;
+                                            pogo_wire_publish(now, activeCount, sampleFlags, cx, cy);
+                                        }
+
                                         int8_t dx = 0, dy = 0;
                                         int16_t wheel = 0, pan = 0;
                                         auto clamp8 = [](int32_t v) -> int8_t { return v > 127 ? 127 : (v < -127 ? -127 : (int8_t)v); };
@@ -3250,17 +3324,19 @@ void keys_start(void)
                                             const struct tb710fu_pogo_scroll_result scroll =
                                                 tb710fu_pogo_scroll_feed(&gPogoState.scroll,
                                                                          actId[0], actId[1], midX, midY);
-                                            wheel = scroll.vertical;
-                                            pan = scroll.horizontal;
+                                            wheel = userScroll ? 0 : scroll.vertical;
+                                            pan = userScroll ? 0 : scroll.horizontal;
                                             if (scroll.moved) gPogoState.tapMoved = true;
-                                            tb710fu_pogo_momentum_track(&gPogoMomentum, now,
-                                                                        scroll.horizontal, scroll.vertical);
+                                            if (!userScroll)
+                                                tb710fu_pogo_momentum_track(&gPogoMomentum, now,
+                                                                            scroll.horizontal, scroll.vertical);
                                         } else {
                                             gPogoState.touchHavePrev = false;
                                             gPogoState.trackId = -1;
                                             gPogoState.accX = gPogoState.accY = 0;
                                             tb710fu_pogo_scroll_stop(&gPogoState.scroll);
-                                            if (!pogoGest.suppress && activeCount == 0u) {
+                                            if (!userScroll && !pogoGest.suppress &&
+                                                activeCount == 0u) {
                                                 tb710fu_pogo_momentum_release(&gPogoMomentum, now);
                                             } else {
                                                 tb710fu_pogo_momentum_cancel(&gPogoMomentum);
@@ -3301,7 +3377,12 @@ void keys_start(void)
                 /* Post-lift inertia.  macOS only adds momentum to devices it
                  * drives as trackpads, so the probe keeps sending decaying
                  * high-resolution counts after both fingers have lifted. */
-                {
+                if (userScroll) {
+                    /* The daemon owns the coast.  Forget any tracked kernel
+                     * velocity so a later lease expiry cannot start a stale
+                     * coast from before the transfer. */
+                    tb710fu_pogo_momentum_cancel(&gPogoMomentum);
+                } else {
                     int16_t momX = 0, momY = 0;
                     if (tb710fu_pogo_momentum_step(&gPogoMomentum, now, &momX, &momY)) {
                         pogo_mouse_submit(0u, 0, 0, momY, momX);
@@ -3729,6 +3810,36 @@ extern "C" void tb710fu_hid_accel_report(int16_t gx_mg, int16_t gy_mg, int16_t g
     if (gSensorHidLock) IOLockLock(gSensorHidLock);
     (void)submit_report(gAccelDevice, gBuf->accelVtable, gAccelReport, pkt, sizeof(pkt));
     if (gSensorHidLock) IOLockUnlock(gSensorHidLock);
+}
+
+extern "C" int tb710fu_pogo_scroll_snapshot(struct tb710fu_pogo_wire *out)
+{
+    IOLock *lock;
+
+    if (!out) return EINVAL;
+    lock = pogo_wire_lock();
+    if (!lock) return ENOMEM;
+    IOLockLock(lock);
+    (void)tb710fu_pogo_wire_ensure(&gPogoScrollWire);
+    memcpy(out, &gPogoScrollWire, sizeof(*out));
+    IOLockUnlock(lock);
+    out->flags = tb710fu_pogo_lease_active(&gPogoScrollLease, now_ns()) ?
+                 TB710FU_POGO_WIRE_FLAG_CLAIM_ACTIVE : 0u;
+    return 0;
+}
+
+extern "C" int tb710fu_pogo_scroll_user_active(void)
+{
+    return tb710fu_pogo_lease_active(&gPogoScrollLease, now_ns()) ? 1 : 0;
+}
+
+extern "C" void tb710fu_pogo_scroll_user_claim(int renew)
+{
+    if (renew) {
+        tb710fu_pogo_lease_renew(&gPogoScrollLease, now_ns());
+    } else {
+        tb710fu_pogo_lease_release(&gPogoScrollLease);
+    }
 }
 
 extern "C" int tb710fu_input_start(void)

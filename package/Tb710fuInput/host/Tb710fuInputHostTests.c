@@ -23,6 +23,7 @@
 #include "Tb710fuPogoGesture.h"
 #include "Tb710fuPogoMomentum.h"
 #include "Tb710fuPogoScroll.h"
+#include "Tb710fuPogoWire.h"
 #include "Tb710fuSpmi.h"
 #include "Tb710fuTracker.h"
 
@@ -1905,6 +1906,110 @@ static void test_pogo_momentum(void)
     CHECK(m.velY < (25 << 16));
 }
 
+static void test_pogo_wire(void)
+{
+    struct tb710fu_pogo_wire wire;
+    struct tb710fu_pogo_sample in;
+    struct tb710fu_pogo_sample *stored;
+    struct tb710fu_pogo_lease lease;
+    uint64_t t;
+    unsigned i;
+
+    CHECK(sizeof(struct tb710fu_pogo_sample) == TB710FU_POGO_SAMPLE_BYTES);
+    CHECK(sizeof(struct tb710fu_pogo_wire) == TB710FU_POGO_WIRE_BYTES);
+    CHECK(offsetof(struct tb710fu_pogo_wire, samples) ==
+          TB710FU_POGO_WIRE_HEADER_BYTES);
+
+    tb710fu_pogo_wire_reset(&wire);
+    CHECK_EQ(wire.magic, TB710FU_POGO_WIRE_MAGIC);
+    CHECK_EQ(wire.version, TB710FU_POGO_WIRE_VERSION);
+    CHECK_EQ(wire.sample_size, TB710FU_POGO_SAMPLE_BYTES);
+    CHECK_EQ(wire.capacity, TB710FU_POGO_WIRE_CAPACITY);
+    CHECK_EQ(wire.head, 0u);
+    CHECK_EQ(wire.published, 0u);
+    CHECK_EQ(wire.generation, 1u);
+
+    /* Every stored sample is self-describing and the ring wraps after 64. */
+    for (i = 1u; i <= 64u; ++i) {
+        memset(&in, 0, sizeof(in));
+        in.time_ns = 1000000ull * i;
+        in.x = (int32_t)i;
+        in.y = -(int32_t)i;
+        in.fingers = (uint16_t)(i & 3u);
+        in.flags = TB710FU_POGO_SAMPLE_FLAG_SCROLL;
+        in.reserved = 0xdeadbeefu;
+        stored = tb710fu_pogo_wire_append(&wire, &in);
+        CHECK(stored != NULL);
+        CHECK_EQ(stored->seq, i);
+        CHECK_EQ(stored->generation, 1u);
+        CHECK_EQ(stored->x, (int32_t)i);
+        CHECK_EQ(stored->y, -(int32_t)i);
+        CHECK_EQ(stored->reserved, 0u);
+        CHECK_EQ(wire.head, i % TB710FU_POGO_WIRE_CAPACITY);
+        CHECK_EQ(wire.published, i);
+    }
+    CHECK_EQ(wire.samples[0].seq, 1u);
+    CHECK_EQ(wire.samples[63].seq, 64u);
+
+    memset(&in, 0, sizeof(in));
+    in.time_ns = 65000000ull;
+    in.fingers = 2u;
+    in.flags = TB710FU_POGO_SAMPLE_FLAG_SCROLL;
+    in.x = 1234;
+    in.y = -5678;
+    stored = tb710fu_pogo_wire_append(&wire, &in);
+    CHECK(stored == &wire.samples[0]);
+    CHECK_EQ(wire.published, 65u);
+    CHECK_EQ(wire.head, 1u);
+    CHECK_EQ(wire.samples[0].seq, 65u);
+    CHECK_EQ(wire.samples[0].x, 1234);
+    CHECK_EQ(wire.samples[0].y, -5678);
+    CHECK_EQ(wire.samples[1].seq, 2u); /* unreachable now, still old data */
+
+    /* A reader reconstructs the ring index from the absolute sample number. */
+    for (i = 2u; i <= 65u; ++i) {
+        CHECK_EQ(wire.samples[(i - 1u) % TB710FU_POGO_WIRE_CAPACITY].seq, i);
+    }
+
+    /* Attach/detach resets the gesture generation but not the ring numbering. */
+    tb710fu_pogo_wire_bump_generation(&wire);
+    CHECK_EQ(wire.generation, 2u);
+    CHECK_EQ(wire.published, 65u);
+    memset(&in, 0, sizeof(in));
+    in.time_ns = 66000000ull;
+    stored = tb710fu_pogo_wire_append(&wire, &in);
+    CHECK(stored != NULL);
+    CHECK_EQ(stored->seq, 66u);
+    CHECK_EQ(stored->generation, 2u);
+
+    /* A zeroed or corrupt header is recreated instead of producing a bad ABI. */
+    memset(&wire, 0, sizeof(wire));
+    stored = tb710fu_pogo_wire_append(&wire, &in);
+    CHECK(stored != NULL);
+    CHECK_EQ(wire.magic, TB710FU_POGO_WIRE_MAGIC);
+    CHECK_EQ(wire.version, TB710FU_POGO_WIRE_VERSION);
+    CHECK_EQ(wire.sample_size, TB710FU_POGO_SAMPLE_BYTES);
+    CHECK_EQ(wire.capacity, TB710FU_POGO_WIRE_CAPACITY);
+    CHECK_EQ(wire.published, 1u);
+    CHECK_EQ(stored->seq, 1u);
+
+    /* Lease: a live renewal has a one-second grace, expiry or release is
+     * immediate, and wrap-safe comparison is not required for uptime values. */
+    memset(&lease, 0, sizeof(lease));
+    t = 5000000000ull;
+    CHECK(!tb710fu_pogo_lease_active(&lease, t));
+    tb710fu_pogo_lease_renew(&lease, t);
+    CHECK(tb710fu_pogo_lease_active(&lease, t));
+    CHECK(tb710fu_pogo_lease_active(&lease, t + 999999999ull));
+    CHECK(!tb710fu_pogo_lease_active(&lease, t + 1000000000ull));
+    tb710fu_pogo_lease_renew(&lease, t + 500000000ull);
+    CHECK(tb710fu_pogo_lease_active(&lease, t + 1499999999ull));
+    CHECK(!tb710fu_pogo_lease_active(&lease, t + 1500000000ull));
+    tb710fu_pogo_lease_renew(&lease, t + 700000000ull);
+    tb710fu_pogo_lease_release(&lease);
+    CHECK(!tb710fu_pogo_lease_active(&lease, t + 700000000ull));
+}
+
 int main(void)
 {
     test_backlight_panel();
@@ -1921,6 +2026,7 @@ int main(void)
     test_pogo_scroll_core();
     test_pogo_keyboard_descriptor();
     test_pogo_momentum();
+    test_pogo_wire();
 
     if (g_failures) {
         printf("FAILED %d of %d checks\n", g_failures, g_checks);

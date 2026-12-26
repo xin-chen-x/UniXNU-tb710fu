@@ -5,6 +5,11 @@
 
 #include "Tb710fuBacklightControl.h"
 #include "Tb710fuInput.h"
+#include "Tb710fuPogoWire.h"
+
+extern int tb710fu_pogo_scroll_snapshot(struct tb710fu_pogo_wire *out);
+extern int tb710fu_pogo_scroll_user_active(void);
+extern void tb710fu_pogo_scroll_user_claim(int renew);
 
 static int panel_brightness_sysctl SYSCTL_HANDLER_ARGS
 {
@@ -153,3 +158,44 @@ static int pogo_attached_sysctl SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, tb710fu_pogo_attached,
     CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
     NULL, 0, pogo_attached_sysctl, "I", "TB710FU Pogo keyboard plug sensor GPIO81 (1=attached 0=detached -1=unmapped)");
+
+/* Raw two-finger centroid telemetry, consumed by the userland scroll daemon.
+ * The probe hands back a coherent snapshot: the publish lock is taken while
+ * copying the block into this stack buffer, not while SYSCTL_OUT may sleep. */
+static int pogo_scroll_sysctl SYSCTL_HANDLER_ARGS
+{
+    (void)oidp;
+    (void)arg1;
+    (void)arg2;
+    struct tb710fu_pogo_wire snapshot;
+    int error;
+
+    if (req->newptr) return EPERM;
+    error = tb710fu_pogo_scroll_snapshot(&snapshot);
+    if (error) return error;
+    if (!req->oldptr) return SYSCTL_OUT(req, NULL, sizeof(snapshot));
+    return SYSCTL_OUT(req, &snapshot, sizeof(snapshot));
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, tb710fu_pogo_scroll,
+    CTLTYPE_STRUCT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    NULL, 0, pogo_scroll_sysctl, "S,tb710fu_pogo_wire",
+    "TB710FU Pogo raw two-finger scroll telemetry (read-only snapshot)");
+
+/* The daemon writes 1 at least every 250 ms to hold the scroll-output lease.
+ * A non-zero write renews for roughly one second; zero releases immediately.
+ * Reading returns whether the lease is currently live. */
+static int pogo_scroll_claim_sysctl SYSCTL_HANDLER_ARGS
+{
+    int val = tb710fu_pogo_scroll_user_active() ? 1 : 0;
+    int error = sysctl_handle_int(oidp, &val, 0, req);
+
+    if (error || !req->newptr) return error;
+    tb710fu_pogo_scroll_user_claim(val != 0);
+    return 0;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, tb710fu_pogo_scroll_claim,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    NULL, 0, pogo_scroll_claim_sysctl, "I",
+    "TB710FU Pogo userland scroll lease (write non-zero to renew, 0 to release)");

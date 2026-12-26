@@ -59,6 +59,7 @@ HEADERS = [PACKAGE / name for name in (
     'Tb710fuStandby.h', 'Tb710fuInputHardware.h', 'Tb710fuInputConfig.h', 'Tb710fuInputHidSlots.h',
     'Tb710fuInput.h', 'Tb710fuMem.h', 'Tb710fuGeni.h', 'GeniI2c.h', 'Tb710fuPogo.h',
     'Tb710fuPogoGesture.h', 'Tb710fuPogoScroll.h', 'Tb710fuPogoMomentum.h',
+    'Tb710fuPogoWire.h',
     'Tb710fuBacklightCore.h', 'Tb710fuBacklightControl.h', 'Tb710fuNvt.h', 'Tb710fuNvtFirmware.h',
     'Tb710fuTracker.h', 'Tb710fuHid.h', 'Tb710fuSpmi.h', 'Tb710fuKeys.h',
     'Opd2515TouchProto.h', 'Opd2515TouchGesture.h', 'Opd2515KbdProto.h',
