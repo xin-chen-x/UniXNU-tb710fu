@@ -115,6 +115,48 @@ const uint8_t tb710fu_hid_keys_descriptor[] = {
     HID_END_COLLECTION,
 };
 
+const uint8_t tb710fu_hid_keyboard_descriptor[] = {
+    /* Standard USB boot keyboard for the Pogo cover: 8-bit modifier bitmap,
+     * one reserved byte, six key usages.  The trailing LED output report is
+     * part of the boot keyboard descriptor and is required for macOS to send
+     * Caps Lock feedback; the probe forwards bit 1 to the Pogo firmware so the
+     * physical Caps Lock indicator follows the system lock state. */
+    HID_USAGE_PAGE, HID_PAGE_DESKTOP,
+    HID_USAGE, DESKTOP_KEYBOARD,
+    HID_COLLECTION, 0x01u,                       /* Application */
+    HID_USAGE_PAGE, 0x07u,                       /* Keyboard/Keypad */
+    0x19u, 0xE0u,                                /* Usage Minimum (Left Control) */
+    0x29u, 0xE7u,                                /* Usage Maximum (Right GUI) */
+    HID_LOGICAL_MIN, 0x00u,
+    HID_LOGICAL_MAX, 0x01u,
+    HID_REPORT_SIZE, 1u,
+    HID_REPORT_COUNT, 8u,
+    HID_INPUT, INPUT_DATA_VAR_ABS,               /* Modifier byte */
+    HID_REPORT_COUNT, 1u,
+    HID_REPORT_SIZE, 8u,
+    HID_INPUT, 0x01u,                            /* Constant reserved byte */
+    HID_REPORT_COUNT, 6u,
+    HID_REPORT_SIZE, 8u,
+    HID_LOGICAL_MIN, 0x00u,
+    0x26u, 0xFFu, 0x00u,                         /* Logical Maximum 255 */
+    HID_USAGE_PAGE, 0x07u,
+    0x19u, 0x00u,                                /* Usage Minimum 0 */
+    0x2Au, 0xFFu, 0x00u,                         /* Usage Maximum 255 */
+    HID_INPUT, 0x00u,                            /* Input (Data, Array) */
+    HID_USAGE_PAGE, 0x08u,                       /* LEDs */
+    0x19u, 0x01u,                                /* Usage Minimum (Num Lock) */
+    0x29u, 0x05u,                                /* Usage Maximum (Kana) */
+    HID_LOGICAL_MIN, 0x00u,
+    HID_LOGICAL_MAX, 0x01u,
+    HID_REPORT_COUNT, 5u,
+    HID_REPORT_SIZE, 1u,
+    0x91u, INPUT_DATA_VAR_ABS,                   /* Output (Data, Var, Abs) */
+    HID_REPORT_COUNT, 1u,
+    HID_REPORT_SIZE, 3u,
+    0x91u, INPUT_CONST_VAR_ABS,                  /* Output (Const, Var, Abs) */
+    HID_END_COLLECTION,
+};
+
 const uint8_t tb710fu_hid_pointer_descriptor[] = {
     /* Absolute desktop pointer (Mouse 0x01/0x02): left button (1 bit) + 7 pad +
      * absolute X/Y (16-bit each, 0..32767) = 5 bytes, no Report ID. Matches
@@ -281,6 +323,8 @@ const unsigned tb710fu_hid_touch_descriptor_bytes =
     (unsigned)(sizeof(tb710fu_hid_touch_descriptor) / sizeof(tb710fu_hid_touch_descriptor[0]));
 const unsigned tb710fu_hid_keys_descriptor_bytes =
     (unsigned)(sizeof(tb710fu_hid_keys_descriptor) / sizeof(tb710fu_hid_keys_descriptor[0]));
+const unsigned tb710fu_hid_keyboard_descriptor_bytes =
+    (unsigned)(sizeof(tb710fu_hid_keyboard_descriptor) / sizeof(tb710fu_hid_keyboard_descriptor[0]));
 const unsigned tb710fu_hid_pointer_descriptor_bytes =
     (unsigned)(sizeof(tb710fu_hid_pointer_descriptor) / sizeof(tb710fu_hid_pointer_descriptor[0]));
 const unsigned tb710fu_hid_pen_descriptor_bytes =
@@ -432,6 +476,13 @@ unsigned tb710fu_hid_pogo_mouse_report(uint8_t buttons, int8_t dx, int8_t dy,
     return TB710FU_HID_POGO_MOUSE_BYTES;
 }
 
+unsigned tb710fu_hid_keyboard_led_report(unsigned leds, uint8_t *report, size_t bytes)
+{
+    if (!report || bytes < TB710FU_HID_KEYBOARD_LED_BYTES) return 0;
+    report[0] = (uint8_t)(leds & 0x1Fu);
+    return TB710FU_HID_KEYBOARD_LED_BYTES;
+}
+
 /* ---- descriptor interpreter (host tests and the probe's self-check) ---- */
 
 struct hid_state {
@@ -581,7 +632,8 @@ int tb710fu_hid_scroll_axis(const uint8_t *descriptor, size_t bytes, unsigned re
     return out->valid;
 }
 
-unsigned tb710fu_hid_report_bits(const uint8_t *descriptor, size_t bytes, unsigned report_id)
+static unsigned hid_report_bits_kind(const uint8_t *descriptor, size_t bytes,
+                                     unsigned report_id, unsigned main_item)
 {
     struct hid_state state;
     size_t offset = 0;
@@ -639,7 +691,8 @@ unsigned tb710fu_hid_report_bits(const uint8_t *descriptor, size_t bytes, unsign
             state.in_collection = 0;
             break;
         case 0x80u: /* Input */
-            if (state.report_id == report_id) {
+        case 0x90u: /* Output */
+            if ((prefix & 0xFCu) == main_item && state.report_id == report_id) {
                 if (!state.has_size || !state.has_count) return 0;
                 state.bits += state.report_size * state.report_count;
             }
@@ -650,4 +703,14 @@ unsigned tb710fu_hid_report_bits(const uint8_t *descriptor, size_t bytes, unsign
         offset += 1u + payload;
     }
     return state.bits;
+}
+
+unsigned tb710fu_hid_report_bits(const uint8_t *descriptor, size_t bytes, unsigned report_id)
+{
+    return hid_report_bits_kind(descriptor, bytes, report_id, 0x80u);
+}
+
+unsigned tb710fu_hid_report_output_bits(const uint8_t *descriptor, size_t bytes, unsigned report_id)
+{
+    return hid_report_bits_kind(descriptor, bytes, report_id, 0x90u);
 }

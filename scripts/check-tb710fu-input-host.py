@@ -43,7 +43,8 @@ SOURCES = [PACKAGE / name for name in (
 HEADERS = [PACKAGE / name for name in (
     'Tb710fuInputHardware.h', 'Tb710fuInputConfig.h', 'Tb710fuInputHidSlots.h',
     'Tb710fuMem.h', 'Tb710fuGeni.h', 'Tb710fuBacklightCore.h', 'Tb710fuNvt.h', 'Tb710fuNvtFirmware.h',
-    'Tb710fuPogoGesture.h', 'Tb710fuTracker.h', 'Tb710fuHid.h', 'Tb710fuSpmi.h', 'Tb710fuKeys.h',
+    'Tb710fuPogoGesture.h', 'Tb710fuPogoScroll.h', 'Tb710fuPogoMomentum.h',
+    'Tb710fuTracker.h', 'Tb710fuHid.h', 'Tb710fuSpmi.h', 'Tb710fuKeys.h',
 )]
 KERNEL_IMAGE = DEVICE / '.local/prelink-kernel.macho'
 FIRMWARE_IMAGE = DEVICE / '.local/input-sources/firmware/novatek/novatek_nt36532_fw.bin'
@@ -185,6 +186,23 @@ def check_probe_contract():
             'tb710fu_pogo_scroll_stop(&gPogoState.scroll)' in text and
             'tb710fu_pogo_scroll_reset(&gPogoState.scroll)' in text and
             'pogo_mouse_submit(finalBtn, dx, dy, wheel, pan)' in text),
+        # Caps Lock feedback needs all three links: the LED output report in
+        # the keyboard descriptor, the setReport hook that receives it, and the
+        # Pogo firmware command that drives the physical indicator.
+        'pogo_caps_led_feedback': (
+            'kind == kHidKeyboard' in text and
+            'TB710FU_HID_KEYBOARD_LED_CAPS' in text and
+            'gPogoLedState' in text and
+            '0x27u' in text and
+            'pogo_send_cmd(&gPogoState, ledCmd, sizeof(ledCmd))' in text),
+        # The momentum tail is only useful if the probe feeds it the scroll
+        # counts, releases it on lift and actually submits the decaying counts.
+        'pogo_scroll_momentum': (
+            'tb710fu_pogo_momentum_track(&gPogoMomentum, now,' in text and
+            'tb710fu_pogo_momentum_release(&gPogoMomentum, now)' in text and
+            'tb710fu_pogo_momentum_step(&gPogoMomentum, now, &momX, &momY)' in text and
+            'tb710fu_pogo_momentum_cancel(&gPogoMomentum)' in text and
+            'pogo_mouse_submit(0u, 0, 0, momY, momX)' in text),
     }
     failed = [name for name, passed in checks.items() if not passed]
     if failed:

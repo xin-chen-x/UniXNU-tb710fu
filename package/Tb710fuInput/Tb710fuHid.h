@@ -22,6 +22,11 @@
  *
  * Key layout (1 byte): Power, Volume Increment, Volume
  * Decrement as three absolute bits plus five constant bits.
+ *
+ * Pogo keyboard layout (8-byte input, 1-byte LED output): the standard USB
+ * boot keyboard report.  The LED output element is what lets macOS deliver
+ * Caps Lock feedback to the Pogo firmware; without it the lock indicator can
+ * never be driven even though the key itself reaches the system.
  */
 #ifndef TB710FU_HID_H
 #define TB710FU_HID_H
@@ -43,6 +48,10 @@
 #define TB710FU_HID_PEN_REPORT_ID     4u
 #define TB710FU_HID_PEN_BYTES         10u
 #define TB710FU_HID_POGO_MOUSE_BYTES  7u
+
+#define TB710FU_HID_KEYBOARD_BYTES        8u
+#define TB710FU_HID_KEYBOARD_LED_BYTES    1u
+#define TB710FU_HID_KEYBOARD_LED_CAPS     (1u << 1)   /* LED usage 0x02 */
 
 /* Resolution the Pogo wheel/Z elements make macOS derive.
  *
@@ -91,6 +100,8 @@ extern const uint8_t tb710fu_hid_pen_descriptor[];
 extern const unsigned tb710fu_hid_pen_descriptor_bytes;
 extern const uint8_t tb710fu_hid_pogo_mouse_descriptor[];
 extern const unsigned tb710fu_hid_pogo_mouse_descriptor_bytes;
+extern const uint8_t tb710fu_hid_keyboard_descriptor[];
+extern const unsigned tb710fu_hid_keyboard_descriptor_bytes;
 
 /* Pack one touch report. Returns the filled length (TB710FU_HID_TOUCH_BYTES) or
  * 0 on a malformed argument. `contacts` must hold `count` entries; slots
@@ -118,10 +129,19 @@ unsigned tb710fu_hid_pogo_mouse_report(uint8_t buttons, int8_t dx, int8_t dy,
                                        int16_t wheel, int16_t pan,
                                        uint8_t *report, size_t bytes);
 
+/* Pack the one-byte keyboard LED output report (Num Lock, Caps Lock, Scroll
+ * Lock, Compose, Kana in bits 0..4).  Returns TB710FU_HID_KEYBOARD_LED_BYTES
+ * or 0. */
+unsigned tb710fu_hid_keyboard_led_report(unsigned leds, uint8_t *report, size_t bytes);
+
 /* Minimal HID item interpreter used by the host tests: returns the total
  * number of Input-report bits the descriptor declares for `report_id`, or 0
  * when the descriptor is inconsistent. */
 unsigned tb710fu_hid_report_bits(const uint8_t *descriptor, size_t bytes, unsigned report_id);
+
+/* Same interpreter for Output (host-to-device) report bits, e.g. the keyboard
+ * LED byte. */
+unsigned tb710fu_hid_report_output_bits(const uint8_t *descriptor, size_t bytes, unsigned report_id);
 
 /* Report the first relative Generic Desktop Wheel/Z field in the descriptor so
  * the tests can re-derive the scroll resolution macOS will compute. Returns 1

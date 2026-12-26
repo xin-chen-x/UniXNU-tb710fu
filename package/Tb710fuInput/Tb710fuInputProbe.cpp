@@ -40,6 +40,7 @@
 #include "Opd2515TouchGesture.h"
 #include "Opd2515KbdProto.h"
 #include "Tb710fuPogoGesture.h"
+#include "Tb710fuPogoMomentum.h"
 
 extern "C" int armcpu_sleep_register(const struct armcpu_sleep_board *);
 extern "C" volatile struct armcpu_sleep_stats armcpu_sleep_stats;
@@ -316,6 +317,11 @@ volatile int32_t gPenLastCmdRc = -1;
 volatile uint32_t gPenFrames = 0u;
 volatile int32_t gPogoEnabled = 1;
 struct tb710fu_pogo_state gPogoState;
+struct tb710fu_pogo_momentum gPogoMomentum;
+/* Last LED output byte macOS sent to the virtual keyboard (bit 1 = Caps Lock).
+ * The Pogo thread owns the UART and forwards changes to the keyboard
+ * firmware. */
+volatile uint32_t gPogoLedState = 0u;
 
 /* Diagnostic counters for COM5 `input` command */
 volatile uint32_t gTouchFrames = 0u;
@@ -587,6 +593,10 @@ bool adopt_vtable(::IOService *device, uint64_t *table, HidDeviceKind kind)
     if (kind == kHidAls || kind == kHidTrackpad || kind == kHidTouchCtrl) {
         install_hid_override(table, kHidSlotGetReport, (void *)&hid_get_report);
         install_hid_override(table, kHidSlotSetReport, (void *)&hid_set_report);
+    } else if (kind == kHidKeyboard) {
+        /* Only the LED output report is host-to-device; leave the family's
+         * getReport alone so input report reads keep their original path. */
+        install_hid_override(table, kHidSlotSetReport, (void *)&hid_set_report);
     }
     {
         void *vptr = ptrauth_sign_unauthenticated(
@@ -637,33 +647,6 @@ IOReturn submit_report(::IOService *device, uint64_t *table, IOBufferMemoryDescr
     if (!function) return kIOReturnNotPermitted;
     return ((HidReportFunction)function)(device, report, 0u /* kIOHIDReportTypeInput */, 0u);
 }
-
-/* Standard 8-byte USB HID Boot Keyboard descriptor (modifier + reserved + 6 keys). */
-const uint8_t kKeyboardReportDescriptor[] = {
-    0x05u, 0x01u, /* Usage Page (Generic Desktop) */
-    0x09u, 0x06u, /* Usage (Keyboard) */
-    0xA1u, 0x01u, /* Collection (Application) */
-    0x05u, 0x07u, /*   Usage Page (Keyboard/Keypad) */
-    0x19u, 0xE0u, /*   Usage Minimum (Left Control) */
-    0x29u, 0xE7u, /*   Usage Maximum (Right GUI) */
-    0x15u, 0x00u, /*   Logical Minimum (0) */
-    0x25u, 0x01u, /*   Logical Maximum (1) */
-    0x75u, 0x01u, /*   Report Size (1) */
-    0x95u, 0x08u, /*   Report Count (8) */
-    0x81u, 0x02u, /*   Input (Data, Var, Abs) */
-    0x95u, 0x01u, /*   Report Count (1) */
-    0x75u, 0x08u, /*   Report Size (8) */
-    0x81u, 0x01u, /*   Input (Const) */
-    0x95u, 0x06u, /*   Report Count (6) */
-    0x75u, 0x08u, /*   Report Size (8) */
-    0x15u, 0x00u, /*   Logical Minimum (0) */
-    0x26u, 0xFFu, 0x00u, /* Logical Maximum (255) */
-    0x05u, 0x07u, /*   Usage Page (Keyboard/Keypad) */
-    0x19u, 0x00u, /*   Usage Minimum (0) */
-    0x2Au, 0xFFu, 0x00u, /* Usage Maximum (255) */
-    0x81u, 0x00u, /*   Input (Data, Array) */
-    0xC0u         /* End Collection */
-};
 
 const uint8_t kRelTrackpadDescriptor[] = {
     OPD2515_REL_TRACKPAD_DESC
@@ -741,8 +724,8 @@ IOReturn hid_new_report_descriptor(const void *self, IOMemoryDescriptor **out)
         descriptor = tb710fu_hid_keys_descriptor;
         length = tb710fu_hid_keys_descriptor_bytes;
     } else if ((const void *)self == (const void *)gKeyboardDevice) {
-        descriptor = kKeyboardReportDescriptor;
-        length = (unsigned)sizeof(kKeyboardReportDescriptor);
+        descriptor = tb710fu_hid_keyboard_descriptor;
+        length = tb710fu_hid_keyboard_descriptor_bytes;
     } else if ((const void *)self == (const void *)gAlsDevice) {
         descriptor = kAlsReportDescriptor;
         length = (unsigned)sizeof(kAlsReportDescriptor);
@@ -855,6 +838,18 @@ IOReturn hid_get_report(const void *self, IOMemoryDescriptor *report, uint32_t r
 
 IOReturn hid_set_report(const void *self, IOMemoryDescriptor *report, uint32_t reportType, uint32_t options)
 {
+    if ((const void *)self == (const void *)gKeyboardDevice) {
+        /* The keyboard descriptor now declares the boot-keyboard LED output
+         * report.  macOS sends it whenever Caps Lock changes; hand the state
+         * to the Pogo thread, which owns the UART and forwards it to the
+         * keyboard firmware. */
+        if (!report || reportType != 1u /* kIOHIDReportTypeOutput */) return kIOReturnUnsupported;
+        if (report->getLength() < 1u) return kIOReturnBadArgument;
+        uint8_t led = 0u;
+        if (report->readBytes(0, &led, 1u) != 1u) return kIOReturnBadArgument;
+        __atomic_store_n(&gPogoLedState, (uint32_t)(led & 0x1Fu), __ATOMIC_RELEASE);
+        return kIOReturnSuccess;
+    }
     if ((const void *)self == (const void *)gTrackpadDevice ||
         (const void *)self == (const void *)gTouchCtrlDevice) {
         if (!report || reportType != 2u /* kIOHIDReportTypeFeature */) return kIOReturnUnsupported;
@@ -2894,6 +2889,7 @@ void keys_start(void)
             uint32_t attachRxFrames = 0u;
             uint32_t retryCount = 0u;
             uint64_t lastKickNs = 0u;
+            int lastLed = -1;
             struct tb710fu_pogo_gesture pogoGesture;
 
             tb710fu_pogo_gesture_reset(&pogoGesture);
@@ -2969,6 +2965,8 @@ void keys_start(void)
                 gPogoState.tapPendingBtn = 0u;
                 gPogoState.tapReleaseNs = 0u;
                 tb710fu_pogo_gesture_reset(&pogoGesture);
+                lastLed = -1;
+                tb710fu_pogo_momentum_reset(&gPogoMomentum);
             };
 
             while (!gStop) {
@@ -3076,6 +3074,7 @@ void keys_start(void)
                                         } else if (u == 0x0392u) {
                                             gPogoState.tpDisabled = !gPogoState.tpDisabled;
                                             tb710fu_pogo_gesture_reset(&pogoGesture);
+                                            tb710fu_pogo_momentum_cancel(&gPogoMomentum);
                                             TB710FU_LOG("pogo: touchpad disabled=%u\n", gPogoState.tpDisabled ? 1u : 0u);
                                         }
                                     }
@@ -3103,6 +3102,13 @@ void keys_start(void)
                                                 actY[activeCount] = (int32_t)(pay[off + 3u] | (pay[off + 4u] << 8));
                                                 ++activeCount;
                                             }
+                                        }
+                                        /* Any new contact or physical button
+                                         * stops a coast in progress: touching the
+                                         * pad again is how a user catches it. */
+                                        if (gPogoMomentum.active &&
+                                            (activeCount > 0u || rawButtons != 0u || gPogoState.btnCommitted != 0u)) {
+                                            tb710fu_pogo_momentum_cancel(&gPogoMomentum);
                                         }
                                         if (rawButtons == gPogoState.btnRaw) {
                                             if (gPogoState.btnRawCount < 2u) ++gPogoState.btnRawCount;
@@ -3169,6 +3175,7 @@ void keys_start(void)
                                             gPogoState.trackId = -1;
                                             gPogoState.accX = gPogoState.accY = 0;
                                             tb710fu_pogo_scroll_stop(&gPogoState.scroll);
+                                            tb710fu_pogo_momentum_cancel(&gPogoMomentum);
                                         }
 
                                         int8_t dx = 0, dy = 0;
@@ -3176,6 +3183,7 @@ void keys_start(void)
                                         auto clamp8 = [](int32_t v) -> int8_t { return v > 127 ? 127 : (v < -127 ? -127 : (int8_t)v); };
                                         if (!pogoGest.suppress && activeCount == 1u) {
                                             tb710fu_pogo_scroll_stop(&gPogoState.scroll);
+                                            tb710fu_pogo_momentum_cancel(&gPogoMomentum);
                                             if (gPogoState.touchHavePrev && gPogoState.trackId == actId[0]) {
                                                 const int32_t rdx = actX[0] - gPogoState.touchPrevX;
                                                 const int32_t rdy = actY[0] - gPogoState.touchPrevY;
@@ -3215,11 +3223,19 @@ void keys_start(void)
                                             wheel = scroll.vertical;
                                             pan = scroll.horizontal;
                                             if (scroll.moved) gPogoState.tapMoved = true;
+                                            tb710fu_pogo_momentum_track(&gPogoMomentum, now,
+                                                                        scroll.horizontal, scroll.vertical);
                                         } else {
+                                            const bool wasScrolling = gPogoState.scroll.started != 0u;
                                             gPogoState.touchHavePrev = false;
                                             gPogoState.trackId = -1;
                                             gPogoState.accX = gPogoState.accY = 0;
                                             tb710fu_pogo_scroll_stop(&gPogoState.scroll);
+                                            if (!pogoGest.suppress && activeCount == 0u && wasScrolling) {
+                                                tb710fu_pogo_momentum_release(&gPogoMomentum, now);
+                                            } else {
+                                                tb710fu_pogo_momentum_cancel(&gPogoMomentum);
+                                            }
                                         }
                                         const uint8_t finalBtn = outButtons ? outButtons : (pogoGest.suppress ? 0u : gPogoState.tapPendingBtn);
                                         if (finalBtn != gPogoState.prevTouchButtons || dx != 0 || dy != 0 ||
@@ -3237,6 +3253,29 @@ void keys_start(void)
                             gPogoState.parseState = 0u;
                             gPogoState.rxRawLen = 0u;
                         }
+                    }
+                }
+                /* Caps Lock LED feedback.  macOS sends the boot-keyboard LED
+                 * output byte whenever the lock state changes; the Pogo
+                 * firmware drives the physical indicator from command 0x27. */
+                if (connected) {
+                    const int wantLed =
+                        (__atomic_load_n(&gPogoLedState, __ATOMIC_ACQUIRE) &
+                         TB710FU_HID_KEYBOARD_LED_CAPS) != 0u ? 1 : 0;
+                    if (wantLed != lastLed) {
+                        uint8_t ledCmd[5] = { 0x6Au, 0x03u, 0x27u, 0x01u, 0x00u };
+                        ledCmd[4] = (uint8_t)wantLed;
+                        pogo_send_cmd(&gPogoState, ledCmd, sizeof(ledCmd));
+                        lastLed = wantLed;
+                    }
+                }
+                /* Post-lift inertia.  macOS only adds momentum to devices it
+                 * drives as trackpads, so the probe keeps sending decaying
+                 * high-resolution counts after both fingers have lifted. */
+                {
+                    int16_t momX = 0, momY = 0;
+                    if (tb710fu_pogo_momentum_step(&gPogoMomentum, now, &momX, &momY)) {
+                        pogo_mouse_submit(0u, 0, 0, momY, momX);
                     }
                 }
                 if (gPogoState.tapPendingBtn != 0u && now >= gPogoState.tapReleaseNs) {

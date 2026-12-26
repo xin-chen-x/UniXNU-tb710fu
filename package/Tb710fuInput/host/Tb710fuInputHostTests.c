@@ -21,6 +21,7 @@
 #include "Tb710fuNvt.h"
 #include "Tb710fuNvtFirmware.h"
 #include "Tb710fuPogoGesture.h"
+#include "Tb710fuPogoMomentum.h"
 #include "Tb710fuPogoScroll.h"
 #include "Tb710fuSpmi.h"
 #include "Tb710fuTracker.h"
@@ -1687,6 +1688,172 @@ static void test_pogo_scroll_core(void)
     }
 }
 
+static void test_pogo_keyboard_descriptor(void)
+{
+    static const uint8_t boot_layout[] = {
+        0x05u, 0x01u, 0x09u, 0x06u, 0xA1u, 0x01u,   /* Desktop / Keyboard */
+        0x05u, 0x07u, 0x19u, 0xE0u, 0x29u, 0xE7u,   /* modifiers 0xE0..0xE7 */
+    };
+    static const uint8_t led_output[] = {
+        0x05u, 0x08u,                                /* Usage Page (LEDs) */
+        0x19u, 0x01u, 0x29u, 0x05u,                  /* Num Lock..Kana */
+        0x15u, 0x00u, 0x25u, 0x01u,                  /* Logical 0..1 */
+        0x95u, 0x05u, 0x75u, 0x01u, 0x91u, 0x02u,   /* 5 data bits */
+        0x95u, 0x01u, 0x75u, 0x03u, 0x91u, 0x03u,   /* 3 constant pad bits */
+    };
+    uint8_t led = 0u;
+
+    /* The input half must stay the 8-byte boot keyboard report the probe
+     * submits. */
+    CHECK_EQ(tb710fu_hid_report_bits(tb710fu_hid_keyboard_descriptor,
+                                     tb710fu_hid_keyboard_descriptor_bytes, 0u),
+             TB710FU_HID_KEYBOARD_BYTES * 8u);
+    /* The LED output half is what lets macOS deliver Caps Lock feedback. */
+    CHECK_EQ(tb710fu_hid_report_output_bits(tb710fu_hid_keyboard_descriptor,
+                                            tb710fu_hid_keyboard_descriptor_bytes, 0u),
+             TB710FU_HID_KEYBOARD_LED_BYTES * 8u);
+    CHECK(contains_bytes(tb710fu_hid_keyboard_descriptor,
+                         tb710fu_hid_keyboard_descriptor_bytes,
+                         boot_layout, sizeof(boot_layout)));
+    CHECK(contains_bytes(tb710fu_hid_keyboard_descriptor,
+                         tb710fu_hid_keyboard_descriptor_bytes,
+                         led_output, sizeof(led_output)));
+
+    CHECK_EQ(tb710fu_hid_keyboard_led_report(TB710FU_HID_KEYBOARD_LED_CAPS, &led, 1u), 1u);
+    CHECK_EQ(led, 0x02u);
+    CHECK_EQ(tb710fu_hid_keyboard_led_report(0xFFu, &led, 1u), 1u);
+    CHECK_EQ(led, 0x1Fu);
+    CHECK_EQ(tb710fu_hid_keyboard_led_report(0u, &led, 0u), 0u);
+}
+
+static void test_pogo_momentum(void)
+{
+    struct tb710fu_pogo_momentum m;
+    uint64_t t;
+    int16_t x, y;
+    int i, totalX, totalY, firstX, firstY;
+
+    /* A fresh tracker is idle and cannot emit. */
+    tb710fu_pogo_momentum_reset(&m);
+    CHECK_EQ(m.active, 0u);
+    CHECK_EQ(tb710fu_pogo_momentum_step(&m, 1000000ull, &x, &y), 0);
+
+    /* A steady 4 counts every 8 ms is 500 counts/s.  After enough frames the
+     * estimate should sit near that rate. */
+    t = 1000000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    for (i = 0; i < 12; ++i) {
+        t += 8000000ull;
+        tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    }
+    CHECK_EQ(m.tracking, 1u);
+    CHECK(m.velY > (400 << 16));
+    CHECK(m.velY < (600 << 16));
+    CHECK_EQ(m.velX, 0);
+
+    /* Lifting the fingers starts a positive vertical coast. */
+    tb710fu_pogo_momentum_release(&m, t);
+    CHECK_EQ(m.active, 1u);
+    totalY = 0;
+    firstY = 0;
+    for (i = 0; i < 400 && m.active; ++i) {
+        t += 8000000ull;
+        if (tb710fu_pogo_momentum_step(&m, t, &x, &y)) {
+            if (!firstY) firstY = y;
+            CHECK_EQ(x, 0);
+            CHECK(y >= 0);
+            totalY += y;
+        }
+    }
+    CHECK(firstY > 0);
+    /* 500 counts/s decaying with a 400 ms time constant coasts about 200
+     * counts.  Allow a generous band around the analytic value. */
+    CHECK(totalY > 150);
+    CHECK(totalY < 260);
+    CHECK_EQ(m.active, 0u);
+
+    /* Horizontal movement coasts on its own axis with the same sign. */
+    tb710fu_pogo_momentum_reset(&m);
+    t = 2000000000ull;
+    tb710fu_pogo_momentum_track(&m, t, -4, 0);
+    for (i = 0; i < 12; ++i) {
+        t += 8000000ull;
+        tb710fu_pogo_momentum_track(&m, t, -4, 0);
+    }
+    tb710fu_pogo_momentum_release(&m, t);
+    CHECK_EQ(m.active, 1u);
+    totalX = 0;
+    firstX = 0;
+    for (i = 0; i < 400 && m.active; ++i) {
+        t += 8000000ull;
+        if (tb710fu_pogo_momentum_step(&m, t, &x, &y)) {
+            if (!firstX) firstX = x;
+            CHECK_EQ(y, 0);
+            CHECK(x <= 0);
+            totalX += x;
+        }
+    }
+    CHECK(firstX < 0);
+    CHECK(totalX < -150);
+    CHECK(totalX > -260);
+
+    /* A drag too slow to be a flick must not coast: 1 count every 100 ms is
+     * 10 counts/s, below the 16 counts/s start threshold. */
+    tb710fu_pogo_momentum_reset(&m);
+    t = 3000000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 0);
+    for (i = 0; i < 6; ++i) {
+        t += 100000000ull;
+        tb710fu_pogo_momentum_track(&m, t, 0, 1);
+    }
+    CHECK(m.velY < TB710FU_POGO_MOMENTUM_START_Q16);
+    tb710fu_pogo_momentum_release(&m, t);
+    CHECK_EQ(m.active, 0u);
+
+    /* Resting the fingers before lifting lets the estimate decay to zero, so
+     * a deliberate stop does not turn into a coast. */
+    tb710fu_pogo_momentum_reset(&m);
+    t = 4000000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    for (i = 0; i < 12; ++i) {
+        t += 8000000ull;
+        tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    }
+    for (i = 0; i < 30; ++i) {
+        t += 8000000ull;
+        tb710fu_pogo_momentum_track(&m, t, 0, 0);
+    }
+    tb710fu_pogo_momentum_release(&m, t);
+    CHECK_EQ(m.active, 0u);
+
+    /* A new touch or button cancels the coast immediately. */
+    tb710fu_pogo_momentum_reset(&m);
+    t = 5000000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    for (i = 0; i < 12; ++i) {
+        t += 8000000ull;
+        tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    }
+    tb710fu_pogo_momentum_release(&m, t);
+    CHECK_EQ(m.active, 1u);
+    tb710fu_pogo_momentum_cancel(&m);
+    CHECK_EQ(m.active, 0u);
+    t += 8000000ull;
+    CHECK_EQ(tb710fu_pogo_momentum_step(&m, t, &x, &y), 0);
+
+    /* A long stall between frames is not a flick that lasted the whole gap:
+     * the new frame becomes a 20 counts/s baseline, not 500 counts/s. */
+    tb710fu_pogo_momentum_reset(&m);
+    t = 6000000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    t += 8000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    t += 200000000ull;
+    tb710fu_pogo_momentum_track(&m, t, 0, 4);
+    CHECK(m.velY > (15 << 16));
+    CHECK(m.velY < (25 << 16));
+}
+
 int main(void)
 {
     test_backlight_panel();
@@ -1701,6 +1868,8 @@ int main(void)
     test_pogo_gesture();
     test_pogo_scroll_descriptor();
     test_pogo_scroll_core();
+    test_pogo_keyboard_descriptor();
+    test_pogo_momentum();
 
     if (g_failures) {
         printf("FAILED %d of %d checks\n", g_failures, g_checks);
