@@ -105,6 +105,10 @@ void tb710fu_fw_close(void *handle) __attribute__((weak_import));
  * below gives it internal linkage and fails -Wundefined-internal. */
 extern kmod_info_t g_kernel_kmod_info;
 
+/* Kernel libkern XML unserializer (external C++ linkage, exported symbol
+ * __Z16OSUnserializeXMLPKcPP8OSString in prelinked kernel.macho). */
+extern OSObject *OSUnserializeXML(const char *xmlString, OSString **errorString);
+
 namespace {
 
 /* ---- mapping ---- */
@@ -1762,10 +1766,6 @@ void pogo_trackpad_submit(const struct tb710fu_pogo_tp_report *report)
     if (call <= 8u || (call & 0xFu) == 0u || result != kIOReturnSuccess)
         pogo_tp_diag_publish(call);
 }
-
-/* Kernel libkern XML unserializer (Itanium mangling verified in prelinked
- * kernel.macho: __Z16OSUnserializeXMLPKcPP8OSString). */
-OSObject *OSUnserializeXML(const char *xmlString, OSString **errorString);
 
 static const char kMacMtpDefaultMultitouchXml[] =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
