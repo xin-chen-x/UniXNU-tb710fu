@@ -1003,8 +1003,9 @@ IOReturn hid_get_report(const void *self, IOMemoryDescriptor *report, uint32_t r
         if (answer_length > (size_t)report->getLength()) return kIOReturnNoSpace;
         if (report->writeBytes(0, answer, (IOByteCount)answer_length) !=
             (IOByteCount)answer_length) return kIOReturnNoSpace;
-        /* simpleGetReport reads buffer->getLength() to learn 1 + payload_len. */
-        report->setLength((IOByteCount)answer_length);
+        /* simpleGetReport reads buffer->getLength() to learn 1 + payload_len.
+         * Callers pass an IOBufferMemoryDescriptor (setLength lives there). */
+        ((IOBufferMemoryDescriptor *)report)->setLength((IOByteCount)answer_length);
         return kIOReturnSuccess;
     }
     if ((const void *)self == (const void *)gTrackpadDevice ||
