@@ -322,6 +322,12 @@ struct tb710fu_pogo_momentum gPogoMomentum;
  * The Pogo thread owns the UART and forwards changes to the keyboard
  * firmware. */
 volatile uint32_t gPogoLedState = 0u;
+/* When the Pogo thread mirrors a physical Caps Lock press it records the time
+ * here.  macOS echoes the lock state it derived from that event; with Caps
+ * Lock configured as an input-source switch it reports the Caps bit as off,
+ * which would immediately cancel the indicator the user just turned on. */
+volatile uint64_t gPogoLedLocalToggleNs = 0u;
+#define TB710FU_POGO_LED_LOCAL_WINDOW_NS 1000000000ull
 
 /* Diagnostic counters for COM5 `input` command */
 volatile uint32_t gTouchFrames = 0u;
@@ -847,6 +853,14 @@ IOReturn hid_set_report(const void *self, IOMemoryDescriptor *report, uint32_t r
         if (report->getLength() < 1u) return kIOReturnBadArgument;
         uint8_t led = 0u;
         if (report->readBytes(0, &led, 1u) != 1u) return kIOReturnBadArgument;
+        const uint64_t now = now_ns();
+        const uint64_t toggled = __atomic_load_n(&gPogoLedLocalToggleNs, __ATOMIC_ACQUIRE);
+        if (toggled != 0u && now >= toggled &&
+            (now - toggled) < TB710FU_POGO_LED_LOCAL_WINDOW_NS) {
+            const uint8_t current = (uint8_t)__atomic_load_n(&gPogoLedState, __ATOMIC_ACQUIRE);
+            led = (uint8_t)((led & ~TB710FU_HID_KEYBOARD_LED_CAPS) |
+                            (current & TB710FU_HID_KEYBOARD_LED_CAPS));
+        }
         __atomic_store_n(&gPogoLedState, (uint32_t)(led & 0x1Fu), __ATOMIC_RELEASE);
         return kIOReturnSuccess;
     }
@@ -2942,6 +2956,7 @@ void keys_start(void)
                 if (capsDown && !capsWasDown) {
                     __atomic_fetch_xor(&gPogoLedState, (uint32_t)TB710FU_HID_KEYBOARD_LED_CAPS,
                                        __ATOMIC_ACQ_REL);
+                    __atomic_store_n(&gPogoLedLocalToggleNs, now_ns(), __ATOMIC_RELEASE);
                 }
                 capsWasDown = capsDown;
                 if (force || memcmp(rep, gPogoState.lastKbReport, 8u) != 0) {
@@ -2981,6 +2996,7 @@ void keys_start(void)
                 lastLed = -1;
                 capsWasDown = false;
                 __atomic_store_n(&gPogoLedState, 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&gPogoLedLocalToggleNs, 0u, __ATOMIC_RELEASE);
                 tb710fu_pogo_momentum_reset(&gPogoMomentum);
             };
 

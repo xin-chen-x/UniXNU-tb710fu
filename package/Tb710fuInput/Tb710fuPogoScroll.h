@@ -27,21 +27,24 @@
 /* Raw touchpad units per emitted scroll count.
  *
  * The previous code emitted one wheel unit per 28 raw units as a discrete
- * line click. The default below keeps that count rate, so a gesture moves the
- * page the same distance it does today and nothing surprises the user, while
- * the axis itself is now declared pixel-precise (see
- * TB710FU_HID_POGO_SCROLL_RESOLUTION) so macOS delivers continuous pixel
- * deltas instead of whole line notches, and two-finger horizontal movement
- * reaches the screen at all.
+ * line click at a resolution of 31 << 16. The axis is now declared at
+ * 49 << 16 (see TB710FU_HID_POGO_SCROLL_RESOLUTION), so one integer count is a
+ * smaller page step (about 6.3 points instead of 10) and counts arrive more
+ * often. RAW_PER_COUNT is lowered from 28 to 18 to compensate: 18 raw per count
+ * times 6.3 points is close to the old 28 raw per count times 10 points, so the
+ * finger-following speed stays the same while the momentum tail has finer
+ * stairs and fewer empty HID reports. Horizontal movement reaches the screen
+ * on the Z axis as well.
  *
  * Two honest limits on what that buys:
  *
- *  - One count is worth about ten points of page movement (macOS multiplies a
- *    count by SCROLL_WHEEL_TO_PIXEL_SCALE before applying its own
- *    acceleration), while the HID field can only carry whole counts. So the
- *    finest step this path can express is ~10 points, not one pixel. Lowering
- *    RAW_PER_COUNT makes the steps finer and the gesture proportionally
- *    faster; it cannot do one without the other.
+ *  - One count is worth about 6.3 points of page movement at 49 << 16 (macOS
+ *    multiplies a count by SCROLL_WHEEL_TO_PIXEL_SCALE and divides by the
+ *    declared resolution before applying its own acceleration), while the HID
+ *    field can only carry whole counts. So the finest step this path can
+ *    express is ~6.3 points, not one pixel. Lowering RAW_PER_COUNT makes the
+ *    gesture proportionally faster; raising the declared resolution is what
+ *    makes each step smaller, which is why the two are retuned together.
  *  - The exact pixel distance depends on macOS's acceleration tables, which
  *    are normalised by the declared resolution and the report rate. It cannot
  *    be proven host-side, so the gain is a named constant to retune after a
@@ -52,7 +55,7 @@
  * The fraction that makes this worth doing is that counts now trickle out as
  * soon as they accrue instead of waiting for a 28-unit notch, so a slow drag
  * still moves the page on most frames rather than stalling. */
-#define TB710FU_POGO_SCROLL_RAW_PER_COUNT   28
+#define TB710FU_POGO_SCROLL_RAW_PER_COUNT   18
 
 /* Accumulator scale: 256 sub-units of raw movement per raw unit. */
 #define TB710FU_POGO_SCROLL_ACC_SHIFT       8

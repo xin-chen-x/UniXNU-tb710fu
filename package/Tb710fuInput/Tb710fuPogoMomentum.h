@@ -22,12 +22,13 @@
 
 /* A flick has to be at least this fast when the fingers lift, otherwise it was
  * an ordinary drag that should stop where it was released.  One count is about
- * ten points of page movement, so 12 counts/s is roughly 120 points/s. */
-#define TB710FU_POGO_MOMENTUM_START_Q16     (12 << 16)
+ * 6.3 points of page movement at the 49 << 16 descriptor resolution, so
+ * 18 counts/s is roughly 114 points/s. */
+#define TB710FU_POGO_MOMENTUM_START_Q16     (18 << 16)
 
 /* Below this the tail would only emit a lone count every few hundred
  * milliseconds; stop there instead of creeping. */
-#define TB710FU_POGO_MOMENTUM_STOP_Q16      (5 << 16)
+#define TB710FU_POGO_MOMENTUM_STOP_Q16      (8 << 16)
 
 /* Clamp for a corrupt or pathological report rate.  The tail never needs to
  * move faster than 3000 counts/s (about 30000 points/s). */

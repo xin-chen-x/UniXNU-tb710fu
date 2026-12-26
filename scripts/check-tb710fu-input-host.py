@@ -202,6 +202,13 @@ def check_probe_contract():
             'if (k == 0x39u) capsDown = true;' in text and
             'if (capsDown && !capsWasDown)' in text and
             '__atomic_fetch_xor(&gPogoLedState' in text),
+        # macOS echoes the LED state it derived from the Caps Lock event; when
+        # Caps Lock switches input sources that echo is off and would cancel the
+        # mirrored indicator.  Keep the locally toggled bit for a short window.
+        'pogo_caps_led_echo_guard': (
+            'TB710FU_POGO_LED_LOCAL_WINDOW_NS' in text and
+            'gPogoLedLocalToggleNs' in text and
+            '(led & ~TB710FU_HID_KEYBOARD_LED_CAPS)' in text),
         # The momentum tail is only useful if the probe feeds it the scroll
         # counts, releases it on lift and actually submits the decaying counts.
         'pogo_scroll_momentum': (

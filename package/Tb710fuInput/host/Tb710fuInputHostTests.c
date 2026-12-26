@@ -1548,8 +1548,8 @@ static void test_pogo_scroll_descriptor(void)
             0x09u, 0x32u,                        /* Usage (Z) */
             0x16u, 0x01u, 0x80u,                 /* Logical Minimum -32767 */
             0x26u, 0xFFu, 0x7Fu,                 /* Logical Maximum 32767 */
-            0x36u, 0x00u, 0xFCu,                 /* Physical Minimum -1024 */
-            0x46u, 0x00u, 0x04u,                 /* Physical Maximum 1024 */
+            0x36u, 0x6Cu, 0xFDu,                 /* Physical Minimum -660 */
+            0x46u, 0x94u, 0x02u,                 /* Physical Maximum 660 */
             0x75u, 0x10u,                        /* Report Size 16 */
             0x95u, 0x02u,                        /* Report Count 2 */
             0x81u, 0x06u,                        /* Input (Data, Var, Rel) */
@@ -1580,10 +1580,11 @@ static void test_pogo_scroll_core(void)
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 1000, 1005);
     CHECK_EQ(r.moved, 0);
 
-    /* The gain reproduces the old count rate: 28 raw units are one count, but
+    /* 18 raw units are one count at the 49 << 16 descriptor resolution, but
      * the fraction is handed out as soon as it crosses a count instead of
-     * waiting for the whole 28. With 8 raw units per frame, the third frame
-     * reaches 24 (no count yet), the fourth crosses 28 and emits one. */
+     * waiting for a whole multiple. With 8 raw units per frame, -8 and -16
+     * stay below the step, -24 crosses it and emits one (6 raw carried), and
+     * -32 only reaches 14 carried so it emits nothing. */
     tb710fu_pogo_scroll_reset(&scroll);
     CHECK_EQ(scroll.accPerCount, TB710FU_POGO_SCROLL_ACC_PER_COUNT);
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, 0);
@@ -1593,17 +1594,18 @@ static void test_pogo_scroll_core(void)
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -16);
     CHECK_EQ(r.moved, 0);
     r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -24);
-    CHECK_EQ(r.moved, 0);
-    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -32);
     CHECK_EQ(r.moved, 1);
-    CHECK_EQ(r.vertical, 1);              /* 32 raw >= 28 -> one count */
+    CHECK_EQ(r.vertical, 1);              /* 24 raw >= 18 -> one count */
     /* The accumulated sign follows the direction of travel: fingers moving up
      * (negative dy) scroll positively, so the leftover is positive too. */
-    CHECK_EQ(scroll.accY, 4 * 256);       /* 4 raw units carried forward */
+    CHECK_EQ(scroll.accY, 6 * 256);       /* 6 raw units carried forward */
+    r = tb710fu_pogo_scroll_feed(&scroll, 0, 1, 0, -32);
+    CHECK_EQ(r.moved, 0);
+    CHECK_EQ(scroll.accY, 14 * 256);      /* 14 raw units carried forward */
 
     /* The whole point of keeping the fraction: a slow drag emits on many frames
-     * instead of one click per 28 raw units. 56 raw units in small steps must
-     * produce 2 counts spread over frames, not one lump. */
+     * instead of one click per 18 raw units. 56 raw units in small steps must
+     * produce 3 counts spread over frames, not one lump. */
     {
         int framesWithMotion = 0;
         int total = 0;
@@ -1618,9 +1620,9 @@ static void test_pogo_scroll_core(void)
             if (r.moved) framesWithMotion++;
             total += r.vertical;
         }
-        /* 56 raw units / 28 per count = 2 counts, delivered on 2 frames. */
-        CHECK_EQ(total, 2);
-        CHECK_EQ(framesWithMotion, 2);
+        /* 56 raw units / 18 per count = 3 counts, delivered on 3 frames. */
+        CHECK_EQ(total, 3);
+        CHECK_EQ(framesWithMotion, 3);
     }
 
     /* Gain scales the distance without changing direction, and a nonsense

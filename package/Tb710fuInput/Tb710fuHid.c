@@ -271,11 +271,11 @@ const uint8_t tb710fu_hid_pogo_mouse_descriptor[] = {
      * with the physical difference scaled by the unit exponent. A plain wheel
      * declares no physical range at all, so the ratio collapses to zero and
      * every notch arrives as a discrete line. Declaring logical +-32767 against
-     * physical +-1024 yields 31 << 16 (the division truncates), which clears
-     * the precise-scrolling threshold while staying below 50 << 16: above that
-     * macOS also switches on its scroll-consume accumulator, which withholds
-     * fine deltas until they add up and is exactly the stutter this change
-     * removes.
+     * physical +-660 yields 49 << 16 (the division truncates), which clears
+     * the precise-scrolling threshold while staying just under 50 << 16: above
+     * that macOS switches on its scroll-consume accumulator and withholds
+     * fine deltas until they add up. The higher resolution is why one count is
+     * about 6.3 points rather than 10, which keeps the momentum tail finer.
      *
      * Generic Desktop Z is the horizontal axis because
      * IOHIDEventDriver::handleScrollReport() maps GD Wheel/Dial to vertical,
@@ -310,8 +310,8 @@ const uint8_t tb710fu_hid_pogo_mouse_descriptor[] = {
     HID_USAGE, 0x32u,                            /* Z (horizontal) */
     0x16u, 0x01u, 0x80u,                         /* Logical Minimum -32767 */
     0x26u, 0xFFu, 0x7Fu,                         /* Logical Maximum 32767 */
-    0x36u, 0x00u, 0xFCu,                         /* Physical Minimum -1024 */
-    0x46u, 0x00u, 0x04u,                         /* Physical Maximum 1024 */
+    0x36u, 0x6Cu, 0xFDu,                         /* Physical Minimum -660 */
+    0x46u, 0x94u, 0x02u,                         /* Physical Maximum 660 */
     HID_REPORT_SIZE, 16u,
     HID_REPORT_COUNT, 2u,
     HID_INPUT, 0x06u,                            /* Data, Var, Rel */
