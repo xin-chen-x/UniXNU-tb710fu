@@ -51,15 +51,6 @@ const uint8_t tb710fu_pogo_tp_descriptor[] = {
     0x95u, 0x10u,             /*   Report Count (16) */
     0x85u, 0x3Fu,             /*   Report ID (0x3F) */
     0x81u, 0x22u,             /*   Input (Data,Var,Abs,NoPreferred) */
-    /* MTCompactV7 input report 0x31 (4-byte header + up to 10 contacts). */
-    0x06u, 0x00u, 0xFFu,      /*   Usage Page (Vendor Defined 0xFF00) */
-    0x09u, 0x31u,             /*   Usage (0x31) */
-    0x15u, 0x00u,             /*   Logical Minimum (0) */
-    0x26u, 0xFFu, 0x00u,      /*   Logical Maximum (255) */
-    0x75u, 0x08u,             /*   Report Size (8) */
-    0x95u, 0x5Eu,             /*   Report Count (94 = 4 + 9*10) */
-    0x85u, 0x31u,             /*   Report ID (0x31) */
-    0x81u, 0x00u,             /*   Input (Data,Array,Abs) */
     0xC0u,                    /* End Collection (Touch Pad) */
     /* Vendor collection with the large report 0x44 input array. */
     0x06u, 0x00u, 0xFFu,      /* Usage Page (Vendor Defined 0xFF00) */
@@ -73,22 +64,33 @@ const uint8_t tb710fu_pogo_tp_descriptor[] = {
     0x75u, 0x08u,             /*   Report Size (8) */
     0x96u, 0x6Bu, 0x05u,      /*   Report Count (0x056B) */
     0x81u, 0x00u,             /*   Input (Data,Array,Abs) */
+    /* MTCompactV7 input report 0x31 plus the 6 TLV feature items. */
+    0x09u, 0x01u,             /*   Usage (1) */
+    0x95u, 0x8Bu,             /*   Report Count (139 = 4 + 9*15) */
+    0x85u, 0x31u,             /*   Report ID (0x31) */
+    0x81u, 0x02u,             /*   Input (Data,Var,Abs) */
+    0x85u, 0xD1u, 0x95u, 0x01u, 0xB1u, 0x02u, /* Feature 0xD1 (1B) */
+    0x85u, 0xD3u, 0x95u, 0x0Eu, 0xB1u, 0x02u, /* Feature 0xD3 (14B) */
+    0x85u, 0xD9u, 0x95u, 0x10u, 0xB1u, 0x02u, /* Feature 0xD9 (16B) */
+    0x85u, 0xD0u, 0x95u, 0x0Fu, 0xB1u, 0x02u, /* Feature 0xD0 (15B) */
+    0x85u, 0xA1u, 0x95u, 0x06u, 0xB1u, 0x02u, /* Feature 0xA1 (6B) */
+    0x85u, 0x7Fu, 0x95u, 0x02u, 0xB1u, 0x02u, /* Feature 0x7F (2B) */
     0xC0u                     /* End Collection */
 };
 
 const size_t tb710fu_pogo_tp_descriptor_bytes = sizeof(tb710fu_pogo_tp_descriptor);
 
-/* rDEVICE_BASIC_INFO: 14 payload bytes (1 + 15 total with report ID). */
+/* rDEVICE_BASIC_INFO: 14 payload bytes (18 rows x 26 columns, Max Packet 1024). */
 static const uint8_t kTrackpadD3[] = {
-    0xD3u, 0x01u, 0x16u, 0x1Eu, 0x07u, 0x95u, 0x00u,
+    0xD3u, 0x01u, 18u, 26u, 0x07u, 0x95u, 0x00u,
     0x00u, 0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x00u, 0x00u
 };
 static const uint8_t kTrackpadD0[] = {
-    0xD0u, 0x02u, 0x01u, 0x00u, 0x14u, 0x01u, 0x00u, 0x1Eu,
-    0x00u, 0x02u, 0x14u, 0x02u, 0x01u, 0x0Eu, 0x02u, 0x00u
+    0xD0u, 0x02u, 0x01u, 0x00u, 0x10u, 0x01u, 0x00u, 0x1Au,
+    0x00u, 0x02u, 0x10u, 0x02u, 0x01u, 0x0Cu, 0x02u, 0x00u
 };
 static const uint8_t kTrackpadA1[] = {
-    0xA1u, 0x00u, 0x00u, 0x05u, 0x00u, 0xFCu, 0x01u
+    0xA1u, 0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x02u
 };
 /* Critical errors: report ID plus two zero payload bytes. */
 static const uint8_t kTrackpad7F[] = { 0x7Fu, 0x00u, 0x00u };
@@ -121,15 +123,28 @@ static uint16_t scale_coordinate(uint16_t value, uint16_t input_max, uint16_t ou
     return (uint16_t)(scaled > output_max ? output_max : scaled);
 }
 
-static void header_v7(uint8_t *header, uint64_t now_ns, uint64_t epoch_ns,
-                      unsigned button)
+static uint32_t next_ts21(struct tb710fu_pogo_tp_state *state, uint64_t at_ns)
 {
-    uint64_t ms;
-    uint32_t word;
+    uint32_t target_ms;
 
-    if (now_ns < epoch_ns) now_ns = epoch_ns;
-    ms = (now_ns - epoch_ns) / 1000000ull;
-    word = ((uint32_t)(ms & 0x1FFFFFu) << 3) | (button ? 1u : 0u);
+    if (at_ns < state->epoch_ns) at_ns = state->epoch_ns;
+    target_ms = (uint32_t)((at_ns - state->epoch_ns) / 1000000ull) & 0x1FFFFFu;
+    if (!state->ts_started) {
+        state->ts_started = 1u;
+        state->last_ts21 = target_ms;
+    } else if ((int32_t)(target_ms - state->last_ts21) <= 0) {
+        /* MultitouchSupport needs dt > 0: bursts within the same millisecond
+         * get consecutive +1 ms stamps instead of duplicate timestamps. */
+        state->last_ts21 = (state->last_ts21 + 1u) & 0x1FFFFFu;
+    } else {
+        state->last_ts21 = target_ms;
+    }
+    return state->last_ts21;
+}
+
+static void header_v7(uint8_t *header, uint32_t ts21, unsigned button)
+{
+    const uint32_t word = ((ts21 & 0x1FFFFFu) << 3) | (button ? 1u : 0u);
     header[0] = 0x31u;
     header[1] = (uint8_t)(word & 0xFFu);
     header[2] = (uint8_t)((word >> 8) & 0xFFu);
@@ -140,9 +155,9 @@ struct encoded_finger {
     uint8_t bytes[TB710FU_MT2_FINGER_BYTES];
 };
 
-static void encode_finger(struct encoded_finger *finger, unsigned id,
-                          uint16_t raw_x, uint16_t raw_y, unsigned type,
-                          unsigned state, unsigned button, int lifted)
+static void encode_finger(struct encoded_finger *finger, unsigned slot_id,
+                          uint16_t raw_x, uint16_t raw_y,
+                          unsigned state, unsigned pressure, int lifted)
 {
     /* MTCompactV7 unpack: mt_x = 2 * raw13_x, mt_y = 2 * raw13_y + 5000.
      * Map raw X [0, 3211] -> mt_x [-4350, +4350] and raw Y [0 (hinge),
@@ -158,9 +173,7 @@ static void encode_finger(struct encoded_finger *finger, unsigned id,
                           (((uint32_t)ry13 & 0x1FFFu) << 13) |
                           ((TB710FU_MT2_FINGER_INDEX & 0x07u) << 26) |
                           ((state & 0x07u) << 29);
-    const unsigned identifier = (id % 15u) + 1u;
 
-    (void)type;
     memset(finger, 0, sizeof(*finger));
     finger->bytes[0] = (uint8_t)(word & 0xFFu);
     finger->bytes[1] = (uint8_t)((word >> 8) & 0xFFu);
@@ -170,23 +183,21 @@ static void encode_finger(struct encoded_finger *finger, unsigned id,
         finger->bytes[4] = 100u; /* touch major (~8 mm) */
         finger->bytes[5] = 100u; /* touch minor (~7 mm) */
         finger->bytes[6] = 30u;  /* size */
-        /* 10 -> ~20 g (well below click thresholds); 100 -> ~200 g press,
-         * comfortably between Stage 1 activation and Stage 2 Force Click. */
-        finger->bytes[7] = button ? 100u : 10u;
+        finger->bytes[7] = (uint8_t)pressure;
     }
-    finger->bytes[8] = (uint8_t)(identifier & 0x0Fu);
+    /* Angle bits 5..7 = 4 (neutral angle), bit 4 clear, slot id 1..15. */
+    finger->bytes[8] = (uint8_t)((slot_id & 0x0Fu) | (0x04u << 5));
 }
 
 static void build_report(struct tb710fu_pogo_tp_report *report,
-                         const struct tb710fu_pogo_tp_state *state,
-                         uint64_t at_ns, unsigned button, unsigned active,
+                         struct tb710fu_pogo_tp_state *state,
+                         uint64_t at_ns, unsigned button,
                          const struct encoded_finger *fingers, unsigned count)
 {
     unsigned i;
 
-    (void)active;
     memset(report, 0, sizeof(*report));
-    header_v7(report->bytes, at_ns, state->epoch_ns, button);
+    header_v7(report->bytes, next_ts21(state, at_ns), button);
     for (i = 0u; i < count; ++i) {
         memcpy(report->bytes + TB710FU_MT2_HEADER_BYTES +
                    i * TB710FU_MT2_FINGER_BYTES,
@@ -194,18 +205,6 @@ static void build_report(struct tb710fu_pogo_tp_report *report,
     }
     report->length = (uint8_t)(TB710FU_MT2_HEADER_BYTES +
                                count * TB710FU_MT2_FINGER_BYTES);
-}
-
-static int finger_type_in_use(const struct tb710fu_pogo_tp_state *state,
-                              unsigned type, uint16_t ignore_active)
-{
-    unsigned id;
-
-    for (id = 0u; id < TB710FU_POGO_TP_RAW_IDS; ++id) {
-        if (ignore_active & (uint16_t)(1u << id)) continue;
-        if (state->finger_type[id] == type) return 1;
-    }
-    return 0;
 }
 
 unsigned tb710fu_pogo_tp_feed(struct tb710fu_pogo_tp_state *state,
@@ -219,14 +218,16 @@ unsigned tb710fu_pogo_tp_feed(struct tb710fu_pogo_tp_state *state,
     uint16_t leaving;
     uint16_t seen = 0u;
     uint16_t assigned = 0u;
-    uint8_t old_type[TB710FU_POGO_TP_RAW_IDS];
-    uint8_t used_types = 0u;
+    uint8_t old_slot[TB710FU_POGO_TP_RAW_IDS];
+    uint16_t used_slots = 0u;
+    uint16_t retired_mask = 0u;
     struct encoded_finger fingers[TB710FU_MT2_MAX_FINGERS];
     unsigned finger_count = 0u;
     unsigned any_active = 0u;
+    unsigned primary_assigned = 0u;
     unsigned pressed = button ? 1u : 0u;
     unsigned emitted = 0u;
-    unsigned i;
+    unsigned i, pass;
 
     if (!state || !reports) return 0u;
     if (!contacts) count = 0u;
@@ -242,98 +243,98 @@ unsigned tb710fu_pogo_tp_feed(struct tb710fu_pogo_tp_state *state,
     }
     leaving = (uint16_t)(prior & ~next_active);
 
-    /* Keep the old type for Stop records, then release types of contacts that
-     * are leaving.  Ids outside the prior active set must not carry stale
-     * types into a new gesture. */
-    memset(old_type, 0, sizeof(old_type));
+    /* Keep old slot ids for Stop records, then release slots of contacts that
+     * are leaving. */
+    memset(old_slot, 0, sizeof(old_slot));
     for (i = 0u; i < TB710FU_POGO_TP_RAW_IDS; ++i) {
         const uint16_t bit = (uint16_t)(1u << i);
-        old_type[i] = state->finger_type[i];
-        if (!(prior & bit) || (leaving & bit)) state->finger_type[i] = 0u;
-        if ((leaving & bit) && old_type[i] != 0u) {
-            used_types |= (uint8_t)(1u << old_type[i]);
-        } else if (state->finger_type[i] != 0u) {
-            used_types |= (uint8_t)(1u << state->finger_type[i]);
-        }
+        old_slot[i] = state->slot_id[i];
+        if (!(prior & bit) || (leaving & bit)) state->slot_id[i] = 0u;
+        if (state->slot_id[i] != 0u)
+            used_slots |= (uint16_t)(1u << state->slot_id[i]);
+        if ((leaving & bit) && old_slot[i] != 0u)
+            used_slots |= (uint16_t)(1u << old_slot[i]);
     }
 
-    /* Stable index/middle/ring/little types for new contacts.  Prefer a type
-     * that is not also being used by a Stop record in this same report. */
+    /* Assign a free MT slot (1..15) per new contact.  Avoid slots lifted on
+     * the previous frame on the first pass so MultitouchSupport's
+     * mt_CleanupOldPaths sees a frame boundary without them. */
     for (i = 0u; i < count; ++i) {
         const unsigned id = raw_id(&contacts[i]);
         const uint16_t bit = (uint16_t)(1u << id);
-        unsigned type;
+        unsigned slot = 0u;
         if (!contacts[i].tip || !(next_active & bit)) continue;
         if (assigned & bit) continue;
-        if ((prior & bit) && state->finger_type[id] != 0u) continue;
+        if ((prior & bit) && state->slot_id[id] != 0u) continue;
         assigned |= bit;
-        for (type = TB710FU_MT2_FINGER_INDEX; type <= TB710FU_MT2_FINGER_LAST; ++type) {
-            if ((used_types & (uint8_t)(1u << type)) == 0u &&
-                !finger_type_in_use(state, type, 0u)) break;
-        }
-        if (type > TB710FU_MT2_FINGER_LAST) {
-            for (type = TB710FU_MT2_FINGER_INDEX; type <= TB710FU_MT2_FINGER_LAST; ++type) {
-                if (!finger_type_in_use(state, type, 0u)) break;
+        for (pass = 0u; pass < 2u && slot == 0u; ++pass) {
+            unsigned s;
+            for (s = 1u; s <= TB710FU_MT2_MAX_FINGERS; ++s) {
+                const uint16_t sb = (uint16_t)(1u << s);
+                if (used_slots & sb) continue;
+                if (pass == 0u && (state->retired_last & sb)) continue;
+                slot = s;
+                break;
             }
         }
-        if (type > TB710FU_MT2_FINGER_LAST) type = TB710FU_MT2_FINGER_INDEX;
-        state->finger_type[id] = (uint8_t)type;
-        used_types |= (uint8_t)(1u << type);
+        if (slot == 0u) slot = 1u;
+        state->slot_id[id] = (uint8_t)slot;
+        used_slots |= (uint16_t)(1u << slot);
     }
 
-    /* Raw entries keep their order; Tip=0 release records appear where the
-     * hardware reported them.  Further Stops for contacts that vanished from
-     * the frame are appended using their last known position. */
+    /* Active contacts first (in hardware order), then Stop records for
+     * contacts that left this frame. */
     for (i = 0u; i < count && finger_count < TB710FU_MT2_MAX_FINGERS; ++i) {
         const unsigned id = raw_id(&contacts[i]);
         const uint16_t bit = (uint16_t)(1u << id);
         if (seen & bit) continue;
         if (next_active & bit) {
-            encode_finger(&fingers[finger_count], id, contacts[i].x, contacts[i].y,
-                          state->finger_type[id],
-                          ((prior & bit) && old_type[id] != 0u)
+            const unsigned pressure = pressed
+                ? (primary_assigned ? 10u : 100u) : 10u;
+            encode_finger(&fingers[finger_count], state->slot_id[id],
+                          contacts[i].x, contacts[i].y,
+                          ((prior & bit) && old_slot[id] != 0u)
                               ? TB710FU_MT2_STATE_ACTIVE : TB710FU_MT2_STATE_START,
-                          pressed, 0);
+                          pressure, 0);
+            primary_assigned = 1u;
             state->last_x[id] = contacts[i].x;
             state->last_y[id] = contacts[i].y;
             any_active = 1u;
             seen |= bit;
             ++finger_count;
-        } else if ((leaving & bit) && old_type[id] != 0u) {
-            encode_finger(&fingers[finger_count], id, contacts[i].x, contacts[i].y,
-                          old_type[id], TB710FU_MT2_STATE_STOP, pressed, 1);
+        } else if ((leaving & bit) && old_slot[id] != 0u) {
+            encode_finger(&fingers[finger_count], old_slot[id], contacts[i].x, contacts[i].y,
+                          TB710FU_MT2_STATE_STOP, 0u, 1);
+            retired_mask |= (uint16_t)(1u << old_slot[id]);
             seen |= bit;
             ++finger_count;
         }
     }
     for (i = 0u; i < TB710FU_POGO_TP_RAW_IDS && finger_count < TB710FU_MT2_MAX_FINGERS; ++i) {
         const uint16_t bit = (uint16_t)(1u << i);
-        if ((leaving & bit) && !(seen & bit) && old_type[i] != 0u) {
-            encode_finger(&fingers[finger_count], i, state->last_x[i], state->last_y[i],
-                          old_type[i], TB710FU_MT2_STATE_STOP, pressed, 1);
+        if ((leaving & bit) && !(seen & bit) && old_slot[i] != 0u) {
+            encode_finger(&fingers[finger_count], old_slot[i], state->last_x[i], state->last_y[i],
+                          TB710FU_MT2_STATE_STOP, 0u, 1);
+            retired_mask |= (uint16_t)(1u << old_slot[i]);
             seen |= bit;
             ++finger_count;
         }
     }
     state->active = next_active;
+    state->retired_last = retired_mask;
 
     if (finger_count > 0u) {
-        build_report(&reports[emitted], state, now_ns, pressed, any_active,
-                     fingers, finger_count);
+        build_report(&reports[emitted], state, now_ns, pressed, fingers, finger_count);
         ++emitted;
         if (any_active == 0u && pressed == 0u) {
-            /* OutOfRange (state 7) lift report, its +10 ms repeat, then a
-             * 4-byte empty header report at +20 ms so MTCompactV7 retires the
-             * slots cleanly without a mid-frame zero-state record. */
-            build_report(&reports[emitted], state, now_ns + 10000000ull,
-                         0u, 0u, fingers, finger_count);
-            ++emitted;
-            build_report(&reports[emitted], state, now_ns + 20000000ull,
-                         0u, 0u, fingers, 0u);
+            /* One OutOfRange (state 7) frame followed at +1 ms by an empty
+             * 4-byte frame so mt_CleanupOldPaths retires every slot. */
+            build_report(&reports[emitted], state, now_ns + 1000000ull,
+                         0u, fingers, 0u);
             ++emitted;
         }
     } else if (pressed != state->last_button) {
-        build_report(&reports[emitted], state, now_ns, pressed, 0u, fingers, 0u);
+        build_report(&reports[emitted], state, now_ns, pressed, fingers, 0u);
         ++emitted;
     }
     state->last_button = (uint8_t)pressed;

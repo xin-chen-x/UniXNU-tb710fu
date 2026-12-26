@@ -21,7 +21,7 @@
  *   bits 26..28   finger type (2 = regular finger)
  *   bits 29..31   state: 3 = MakeTouch, 4 = Touching, 7 = OutOfRange
  *   byte 4..7     touch major (100), touch minor (100), size (30), pressure
- *   byte 8        identifier (1..15) in the low nibble, upper bits zero
+ *   byte 8        identifier/slot (1..15) in the low nibble, angle bits = 4
  */
 #ifndef TB710FU_POGO_TRACKPAD_H
 #define TB710FU_POGO_TRACKPAD_H
@@ -46,7 +46,7 @@ extern "C" {
 
 #define TB710FU_MT2_HEADER_BYTES          4u
 #define TB710FU_MT2_FINGER_BYTES          9u
-#define TB710FU_MT2_MAX_FINGERS           10u
+#define TB710FU_MT2_MAX_FINGERS           15u
 #define TB710FU_MT2_FIRST_PAYLOAD_BITS    56u  /* the descriptor's 7-byte report 0x02 */
 #define TB710FU_MT2_REPORT_MAX            (TB710FU_MT2_HEADER_BYTES + \
                                            TB710FU_MT2_FINGER_BYTES * TB710FU_MT2_MAX_FINGERS)
@@ -75,11 +75,14 @@ struct tb710fu_pogo_tp_report {
 
 struct tb710fu_pogo_tp_state {
     uint16_t active;               /* raw ids currently down */
-    uint8_t finger_type[TB710FU_POGO_TP_RAW_IDS];
+    uint8_t slot_id[TB710FU_POGO_TP_RAW_IDS]; /* assigned MT slot 1..15, 0 = free */
     uint16_t last_x[TB710FU_POGO_TP_RAW_IDS];
     uint16_t last_y[TB710FU_POGO_TP_RAW_IDS];
+    uint16_t retired_last;         /* slot bitmask (bits 1..15) lifted last frame */
     uint8_t last_button;
     uint8_t started;
+    uint8_t ts_started;
+    uint32_t last_ts21;            /* last emitted 21-bit ms timestamp */
     uint64_t epoch_ns;
 };
 

@@ -941,7 +941,7 @@ OSNumber *hid_new_vendor_id_number(const void *self)
     if ((const void *)self == (const void *)gAlsDevice) {
         vid = 0x05ACu;
     } else if ((const void *)self == (const void *)gPogoTrackpadDevice) {
-        vid = 0x05ACu;
+        vid = 0x0u;
     } else if ((const void *)self == (const void *)gTrackpadDevice ||
                (const void *)self == (const void *)gTouchCtrlDevice) {
         vid = 0x27C6u;
@@ -961,12 +961,12 @@ OSString *hid_new_manufacturer_string(const void *)
 
 OSString *hid_new_product_string(const void *)
 {
-    return OSString::withCString("Magic Trackpad 2");
+    return OSString::withCString("Apple Internal Keyboard / Trackpad");
 }
 
 OSString *hid_new_serial_number_string(const void *)
 {
-    return OSString::withCString("TB710FU Magic Trackpad 2");
+    return OSString::withCString("TB710FU Built-in Trackpad");
 }
 
 OSNumber *hid_new_version_number(const void *)
@@ -1000,13 +1000,15 @@ IOReturn hid_get_report(const void *self, IOMemoryDescriptor *report, uint32_t r
              * reports.  Returning success without data is never safe. */
             return kIOReturnUnsupported;
         }
-        if (answer_length > (size_t)report->getLength()) return kIOReturnNoSpace;
-        if (report->writeBytes(0, answer, (IOByteCount)answer_length) !=
-            (IOByteCount)answer_length) return kIOReturnNoSpace;
-        /* simpleGetReport reads buffer->getLength() to learn 1 + payload_len.
-         * Callers pass an IOBufferMemoryDescriptor (setLength lives there). */
-        ((IOBufferMemoryDescriptor *)report)->setLength((IOByteCount)answer_length);
-        return kIOReturnSuccess;
+        if (IOBufferMemoryDescriptor *buf =
+                OSDynamicCast(IOBufferMemoryDescriptor, report)) {
+            if (buf->getCapacity() < (IOByteCount)answer_length) return kIOReturnNoSpace;
+            buf->setLength((IOByteCount)answer_length);
+        } else if (answer_length > (size_t)report->getLength()) {
+            return kIOReturnNoSpace;
+        }
+        return report->writeBytes(0, answer, (IOByteCount)answer_length) ==
+               (IOByteCount)answer_length ? kIOReturnSuccess : kIOReturnNoSpace;
     }
     if ((const void *)self == (const void *)gTrackpadDevice ||
         (const void *)self == (const void *)gTouchCtrlDevice) {
@@ -1228,7 +1230,7 @@ OSNumber *hid_new_product_id_number(const void *self)
     } else if ((const void *)self == (const void *)gPogoMouseDevice) {
         pid = 0x61BAu;
     } else if ((const void *)self == (const void *)gPogoTrackpadDevice) {
-        pid = 0x0281u;
+        pid = 0x0u;
     } else if ((const void *)self == (const void *)gTrackpadDevice) {
         pid = 0x9968u;
     } else if ((const void *)self == (const void *)gTouchCtrlDevice) {
@@ -1393,17 +1395,17 @@ const OSMetaClass *ensure_hid_metaclass()
          * HIDDefaultBehavior is deliberately absent: it routes the interface
          * to the generic AppleUserHIDEventDriver, which does not parse the
          * extended trackpad report. */
-        device->setProperty("Product", "Magic Trackpad 2");
+        device->setProperty("Product", "Apple Internal Keyboard / Trackpad");
         device->setProperty("Manufacturer", "Apple Inc.");
-        device->setProperty("SerialNumber", "TB710FU Magic Trackpad 2");
+        device->setProperty("SerialNumber", "TB710FU Built-in Trackpad");
         device->setProperty("Transport", "FIFO");
         device->setProperty("ModelNumber", "Mac14,6");
         device->setProperty("TrackpadEmbedded", kOSBooleanTrue);
         device->setProperty("MTEventSource", kOSBooleanTrue);
         device->setProperty("VersionNumber", 0x0804, 32);
         device->setProperty("LocationID", 0x14400000u, 32);
-        device->setProperty("VendorID", 0x05ACu, 32);
-        device->setProperty("ProductID", 0x0281u, 32);
+        device->setProperty("VendorID", 0u, 32);
+        device->setProperty("ProductID", 0u, 32);
     }
     device->setProperty("PrimaryUsagePage", usage_page, 32);
     device->setProperty("PrimaryUsage", usage, 32);
@@ -1761,6 +1763,364 @@ void pogo_trackpad_submit(const struct tb710fu_pogo_tp_report *report)
         pogo_tp_diag_publish(call);
 }
 
+/* Kernel libkern XML unserializer (Itanium mangling verified in prelinked
+ * kernel.macho: __Z16OSUnserializeXMLPKcPP8OSString). */
+OSObject *OSUnserializeXML(const char *xmlString, OSString **errorString);
+
+static const char kMacMtpDefaultMultitouchXml[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    "<plist version=\"1.0\">\n"
+    "<dict>\n"
+    "	<key>ActuationSupported</key>\n"
+    "	<false/>\n"
+    "	<key>ForceSupported</key>\n"
+    "	<false/>\n"
+    "	<key>HIDAccelCurves</key>\n"
+    "	<array>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>65536</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>0</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>484966</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>1376256</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>5243</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>64881</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>32768</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>8192</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>478413</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>1310720</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>6554</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>64225</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>43254</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>32768</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>471859</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>1245184</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>7864</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>62915</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>54395</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>45056</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>465306</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>1179648</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>9830</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>61604</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>65536</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>57344</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>458752</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>1114112</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>11796</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>60293</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>75366</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>65536</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>458752</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>1048576</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>13763</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>58327</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>85197</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>98304</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>458752</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>983040</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>15729</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>56361</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>95027</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>131072</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>458752</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>917504</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>18350</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>54395</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>108790</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>163840</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>458752</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>851968</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainCubic</key>\n"
+    "			<integer>23593</integer>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>65536</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>123208</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>196608</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>458752</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "	</array>\n"
+    "	<key>HIDPointerAccelerationTable</key>\n"
+    "	<data>\n"
+    "	AACAAFVTQioABwAAAAAAAgAEAAAABAAAABAAAAAQAAAAACAAAA0AAIAAAACAAAABQAAA\n"
+    "	AYAAAAIAAAAC4AAAAwAAAATgAAAEAAAAB0AAAAUAAAAKAAAABgAAAA1AAAAIAAAAFgAA\n"
+    "	AArAAAAjAAAADQAAAC8AAAAOwAAAOMAAABBAAABBAAAAEcAAAEjAAAAAUAAADwAAgAAA\n"
+    "	AIAAAAEAAAABQAAAAYAAAAJAAAACAAAAA4AAAAKAAAAE4AAAAwAAAAZgAAAEAAAACgAA\n"
+    "	AAUAAAAOQAAABgAAABNAAAAIAAAAHsAAAArAAAAuwAAADQAAADyAAAAOwAAARwAAABBA\n"
+    "	AABPwAAAEcAAAFiAAAAAgAAADwAAgAAAAIAAAAEAAAABYAAAAYAAAAKgAAACAAAABEAA\n"
+    "	AAKAAAAGAAAAAwAAAAgAAAAEAAAADQAAAAUAAAASwAAABgAAABkAAAAIAAAAKAAAAArA\n"
+    "	AAA7wAAADQAAAEuAAAAOwAAAV0AAABBAAABgQAAAEcAAAGkAAAAAsAAADwAAgAAAAIAA\n"
+    "	AAEAAAABoAAAAYAAAAMAAAACAAAABQAAAAKAAAAHQAAAAwAAAAnAAAAEAAAAEEAAAAUA\n"
+    "	AAAXgAAABgAAAB/AAAAIAAAAMgAAAArAAABKAAAADQAAAFyAAAAOwAAAaQAAABBAAABy\n"
+    "	wAAAEcAAAHrAAAAA4AAADwAAgAAAAKAAAAEAAAABwAAAAYAAAANgAAACAAAABeAAAAKA\n"
+    "	AAAIoAAAAwAAAAvAAAAEAAAAE8AAAAUAAAAdQAAABgAAACfAAAAIAAAAPcAAAArAAABZ\n"
+    "	AAAADQAAAG3AAAAOwAAAe0AAABBAAACFQAAAEcAAAIxAAAABAAAADwAAgAAAAMAAAAEA\n"
+    "	AAACAAAAAYAAAAPgAAACAAAABsAAAAKAAAAKQAAAAwAAAA5gAAAEAAAAGMAAAAUAAAAk\n"
+    "	wAAABgAAADLAAAAIAAAATUAAAArAAABugAAADQAAAIMAAAAOwAAAj0AAABBAAACXAAAA\n"
+    "	EcAAAJxA\n"
+    "	</data>\n"
+    "	<key>HIDPointerAccelerationType</key>\n"
+    "	<string>HIDTrackpadAcceleration</string>\n"
+    "	<key>HIDPointerReportRate</key>\n"
+    "	<integer>120</integer>\n"
+    "	<key>HIDScrollAccelCurves</key>\n"
+    "	<array>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>65536</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>0</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>393216</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>62259</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>39322</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>8192</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>406323</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>58982</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>58982</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>32768</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>419430</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>55706</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>78643</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>45056</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>432538</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>52429</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>91750</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>57344</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>445645</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>49152</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>104858</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>65536</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>458752</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>45875</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>117965</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>98304</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>471859</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>42598</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>131072</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>131072</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>484966</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>39322</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>144179</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>163840</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>498074</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "		<dict>\n"
+    "			<key>HIDAccelGainLinear</key>\n"
+    "			<integer>36045</integer>\n"
+    "			<key>HIDAccelGainParabolic</key>\n"
+    "			<integer>157286</integer>\n"
+    "			<key>HIDAccelIndex</key>\n"
+    "			<integer>196608</integer>\n"
+    "			<key>HIDAccelTangentSpeedLinear</key>\n"
+    "			<integer>511181</integer>\n"
+    "			<key>HIDAccelTangentSpeedParabolicRoot</key>\n"
+    "			<integer>786432</integer>\n"
+    "		</dict>\n"
+    "	</array>\n"
+    "	<key>HIDScrollAccelerationTable</key>\n"
+    "	<data>\n"
+    "	AACAAFVTQioABwAAAAAAAQABAAAAAQAAAAAgAAAQAABxOwAATOMAAwAAAAdgAAAEwAAA\n"
+    "	DoAAAAbxSgAX6V4ACVeCACMQWgALZ6EALBF7AA2N1AA03ToAD36aADvQuAASWKAARl01\n"
+    "	ABUAAABO2dgAF8AAAFXK7QAas+UAW2FQAB2QAABe0qoAIL75AGEgywAkLXsAYnXvACew\n"
+    "	AABjRl8AAIAAABMAAHE7AABWfwABAAAAAuAAAAIAAAAJYAAAAwAAABIAAAAEwAAAIMAA\n"
+    "	AAaAAAAwgAAACGp5AEH9tgAK7bUAV4ZuAA0B2ABrPTkADv1/AIEEcAAQy5gAkdRWABJo\n"
+    "	uQCe3VAAE+c/AKikCgAXAucAtn2SABot3ADARE4AHVjQAMX4OgAg35IAytuYACQ4bgDO\n"
+    "	7mUAJ6CXANIwowAAsAAAFAAAcTsAAGFOAADAAAABwAAAAQAAAANgAAACAAAADCAAAAMA\n"
+    "	AAAW4AAABMAAACnAAAAGQAAAOsAAAAfOggBP7OcACgWAAGo8rgAL658AhMCkAA2RCwCf\n"
+    "	R+EADzjIALWDbwAQ/k8AxqbEABLNUQDUeCMAFepmAOTKxwAZoVYA8qFmAB1CvwD7fXwA\n"
+    "	IQuCAQFpdAAkS20BBVKIACegAAEIK4wAAOAAABQAAHE7AABtdwAAwAAAAeAAAAEAAAAD\n"
+    "	4AAAAgAAAA6AAAADAAAAHEAAAATAAAA0AAAABgAAAEdAAAAHN4wAXL7hAAkAAACAwAAA\n"
+    "	CoAAAKGAAAALz7IAvU7UAA01yQDadikADvtPAPKF4gARLu4BCSWiABUlDwEfV8QAGT9o\n"
+    "	ASzRKgAdChkBNQrGACDz5QE6cR4AJEARAT3XdgAnn1YBQMHWAABQAAATAABxOwAAS7AA\n"
+    "	AQAAAAJgAAACAAAABuAAAAMAAAAMYAAABMAAABcAAAAGwAAAJAAAAAkAAAAyAAAACz1u\n"
+    "	AEFngAANcE8AUMGhAA+sTQBgSTMAEagdAG5NTAATT9YAd9WQABTQfgB+26MAF3odAIbY\n"
+    "	XQAagocAjp+lAB2J6QCTvnkAIN/yAJdcWwAkO0IAmYu9ACegOACacdcAAQAAABUAAHE7\n"
+    "	AABWfwAAwAAAAiAAAAEAAAAEgAAAAYAAAAqAAAACAAAAEaAAAAMAAAAhgAAABMAAAD6A\n"
+    "	AAAFwAAAVEAAAAbAAABrAAAACAAAAIxAAAAJAAAAqYAAAApAAADKwAAAC8AAAPTAAAAN\n"
+    "	wAABJAAAABAAAAFEn9IAFEAAAV49zAAZAAABbrsYABzQAAFz78AAIOAAAXhvwAAkIAAB\n"
+    "	em/AACegAAF8JGg=\n"
+    "	</data>\n"
+    "	<key>HIDScrollAccelerationType</key>\n"
+    "	<string>HIDTrackpadScrollAcceleration</string>\n"
+    "	<key>HIDScrollResolution</key>\n"
+    "	<integer>26214400</integer>\n"
+    "	<key>HIDScrollResolutionX</key>\n"
+    "	<integer>26214400</integer>\n"
+    "	<key>HIDScrollResolutionY</key>\n"
+    "	<integer>26214400</integer>\n"
+    "	<key>HIDScrollResolutionZ</key>\n"
+    "	<integer>26214400</integer>\n"
+    "	<key>HIDServiceSupport</key>\n"
+    "	<true/>\n"
+    "	<key>HSTouchHIDService</key>\n"
+    "	<true/>\n"
+    "	<key>MT Built-In</key>\n"
+    "	<true/>\n"
+    "	<key>MTHIDDevice</key>\n"
+    "	<true/>\n"
+    "	<key>MTPowerStatsDisable</key>\n"
+    "	<true/>\n"
+    "	<key>SupportsGestureScrolling</key>\n"
+    "	<true/>\n"
+    "	<key>SupportsSilentClick</key>\n"
+    "	<false/>\n"
+    "	<key>TrackpadFourFingerGestures</key>\n"
+    "	<true/>\n"
+    "	<key>TrackpadMomentumScroll</key>\n"
+    "	<true/>\n"
+    "	<key>TrackpadSecondaryClickCorners</key>\n"
+    "	<true/>\n"
+    "	<key>TrackpadThreeFingerDrag</key>\n"
+    "	<true/>\n"
+    "	<key>parser-options</key>\n"
+    "	<integer>39</integer>\n"
+    "	<key>parser-type</key>\n"
+    "	<integer>1000</integer>\n"
+    "</dict>\n"
+    "</plist>\n";
+
 static void pogo_personality_set_string(OSDictionary *dict, const char *key,
                                         const char *text)
 {
@@ -1815,7 +2175,6 @@ static bool pogo_install_trackpad_personality()
                                 "AppleMultitouchTrackpadHIDEventDriver");
     pogo_personality_set_string(personality, "IOProviderClass", "IOHIDInterface");
     pogo_personality_set_number(personality, "IOProbeScore", 9999u);
-    pogo_personality_set_number(personality, "VendorID", 0x05ACu);
     pogo_personality_set_string(personality, "Transport", "FIFO");
     pogo_personality_set_string(personality, "ModelNumber", "Mac14,6");
     pogo_personality_set_number(personality, "HIDScrollResolution", 26214400u);
@@ -1842,42 +2201,39 @@ static bool pogo_install_trackpad_personality()
     usagePairs->setObject(usagePair);
     personality->setObject("DeviceUsagePairs", usagePairs);
 
-    {
-        OSNumber *productID = OSNumber::withNumber(0x0281u, 32);
-        if (productID) {
-            productIDs->setObject(productID);
-            productID->release();
-        }
-    }
-    personality->setObject("ProductIDArray", productIDs);
 
-    /* DefaultMultitouchProperties from the Mac MTP MT personalities. */
-    pogo_personality_set_number(mp, "parser-type", 1000u);
-    pogo_personality_set_number(mp, "parser-options", 39u);
-    pogo_personality_set_number(mp, "HIDPointerReportRate", 120u);
-    pogo_personality_set_number(mp, "HIDScrollResolution", 26214400u);
-    pogo_personality_set_number(mp, "HIDScrollResolutionX", 26214400u);
-    pogo_personality_set_number(mp, "HIDScrollResolutionY", 26214400u);
-    pogo_personality_set_number(mp, "HIDScrollResolutionZ", 26214400u);
-    pogo_personality_set_string(mp, "HIDPointerAccelerationType",
-                                "HIDTrackpadAcceleration");
-    pogo_personality_set_string(mp, "HIDScrollAccelerationType",
-                                "HIDTrackpadScrollAcceleration");
-    mp->setObject("HIDServiceSupport", kOSBooleanTrue);
-    mp->setObject("HSTouchHIDService", kOSBooleanTrue);
-    mp->setObject("MT Built-In", kOSBooleanTrue);
-    mp->setObject("MTHIDDevice", kOSBooleanTrue);
-    mp->setObject("MTPowerStatsDisable", kOSBooleanTrue);
-    mp->setObject("SupportsGestureScrolling", kOSBooleanTrue);
-    mp->setObject("TrackpadFourFingerGestures", kOSBooleanTrue);
-    mp->setObject("TrackpadMomentumScroll", kOSBooleanTrue);
-    mp->setObject("TrackpadSecondaryClickCorners", kOSBooleanTrue);
-    mp->setObject("TrackpadThreeFingerDrag", kOSBooleanTrue);
-    /* No Apple Taptic/force actuator on the Pogo keyboard cover. */
+    /* Full official DefaultMultitouchProperties from AppleTopCaseDriverV2's
+     * "Mac MTP MT - Mac14,6" personality: includes all 10 HIDAccelCurves and
+     * 10 HIDScrollAccelCurves and the pointer/scroll acceleration tables.
+     * Actuation/Force are disabled only for the missing Taptic motor. */
+    {
+        OSObject *parsed = OSUnserializeXML(kMacMtpDefaultMultitouchXml, nullptr);
+        OSDictionary *decoded = parsed ? OSDynamicCast(OSDictionary, parsed) : nullptr;
+        if (decoded) {
+            decoded->retain();
+            mp->release();
+            mp = decoded;
+        }
+        if (parsed) parsed->release();
+    }
     mp->setObject("ActuationSupported", kOSBooleanFalse);
     mp->setObject("ForceSupported", kOSBooleanFalse);
     mp->setObject("SupportsSilentClick", kOSBooleanFalse);
     personality->setObject("DefaultMultitouchProperties", mp);
+    {
+        OSDictionary *prefDef = OSDictionary::withCapacity(8);
+        if (prefDef) {
+            prefDef->setObject("Clicking", kOSBooleanTrue);
+            prefDef->setObject("TrackpadScroll", kOSBooleanTrue);
+            prefDef->setObject("TrackpadMomentumScroll", kOSBooleanTrue);
+            prefDef->setObject("TrackpadRightClick", kOSBooleanTrue);
+            prefDef->setObject("TrackpadPinch", kOSBooleanTrue);
+            pogo_personality_set_number(prefDef, "TrackpadHorizScroll", 1u);
+            pogo_personality_set_number(prefDef, "version", 12u);
+            personality->setObject("ApplePreferencesDefaultPreferences", prefDef);
+            prefDef->release();
+        }
+    }
 
     pogo_personality_set_string(
         pluginTypes, "0516B563-B15B-11DA-96EB-0014519758EF",
@@ -3349,20 +3705,13 @@ void keys_start(void)
         }
     }
 
-    gPogoMouseDevice = create_hid_device("TB710FU Pogo Touchpad", 0x01u, 0x02u, 0x17EFu, 0x61BAu,
-                                         gBuf->pogoMouseVtable, kHidPogoMouse);
-    if (gPogoMouseDevice) {
-        if (start_hid_device(gPogoMouseDevice, "TB710FU Pogo Touchpad")) {
-            gPogoMouseReport = IOBufferMemoryDescriptor::withCapacity(TB710FU_HID_POGO_MOUSE_BYTES, kIODirectionNone);
-            TB710FU_LOG("pogo: touchpad HID mouse ready (%p)\n", (void *)gPogoMouseDevice);
-        } else {
-            gPogoMouseDevice->release();
-            gPogoMouseDevice = nullptr;
-        }
-    }
+    /* Native-only Pogo trackpad: do not publish the legacy relative-mouse HID
+     * device ("TB710FU Pogo Touchpad").  pogo_mouse_submit() is a safe no-op
+     * while gPogoMouseDevice and gPogoMouseReport stay null. */
+    gPogoMouseDevice = nullptr;
 
     load_native_trackpad_kext();
-    gPogoTrackpadDevice = create_hid_device("Magic Trackpad 2", 0x01u, 0x02u, 0x05ACu, 0x0281u,
+    gPogoTrackpadDevice = create_hid_device("Apple Internal Keyboard / Trackpad", 0x01u, 0x02u, 0x0u, 0x0u,
                                             gBuf->pogoTrackpadVtable, kHidPogoTrackpad);
     if (gPogoTrackpadDevice) {
         gPogoTrackpadDevice->setProperty("Tb710fuNativeKextLoad",
@@ -3599,23 +3948,9 @@ void keys_start(void)
                     lastUserScroll = userScroll;
                     modeKnown = true;
                 } else if (userScroll != lastUserScroll) {
-                    if (userScroll) {
-                        /* A userland daemon has claimed scrolling.  Release the
-                         * native contacts so macOS ends its phases cleanly,
-                         * then hand pointer motion back to the legacy mouse. */
-                        flushTrackpad(now);
-                        resetLegacyInput();
-                    } else {
-                        /* The lease expired or was released.  Stop the legacy
-                         * mouse, reset its gesture state and start a fresh
-                         * native contact stream. */
-                        resetLegacyInput();
-                        tb710fu_pogo_tp_init(&pogoTrackpad);
-                    }
-                    pogo_mouse_submit(0u, 0, 0, 0, 0);
+                    /* Native-only: userland scroll lease no longer reroutes
+                     * Pogo touches away from the native trackpad. */
                     lastUserScroll = userScroll;
-                    TB710FU_LOG("pogo: input path -> %s\n",
-                                userScroll ? "legacy mouse + userland scroll" : "native trackpad");
                 }
 
                 uint8_t chunk[64];
@@ -3700,6 +4035,7 @@ void keys_start(void)
                                     if (fingers <= 4u && (size_t)plen >= 3u + 5u * fingers) {
                                         int8_t actId[4];
                                         int32_t actX[4], actY[4];
+                                        (void)actId; (void)actX; (void)actY;
                                         struct tb710fu_pogo_tp_contact rawContacts[TB710FU_POGO_TP_FINGERS_MAX];
                                         unsigned rawCount = 0u;
                                         unsigned activeCount = 0u;
@@ -3723,12 +4059,10 @@ void keys_start(void)
                                             }
                                         }
                                         const uint8_t outButtons = updateButtons(rawButtons, activeCount);
-                                        if (!userScroll) {
-                                            /* With no userland scroll lease, macOS
-                                             * receives absolute touches on the
-                                             * native Magic Trackpad 2 HID device
-                                             * and owns pointer motion, scroll
-                                             * physics, inertia and gestures. */
+                                        /* Native-only: absolute Pogo contacts always go to the
+                                         * MTCompactV7 trackpad; legacy relative mouse, wheel and
+                                         * gesture simulation paths are retired. */
+                                        {
                                             struct tb710fu_pogo_tp_report reports[TB710FU_POGO_TP_MAX_REPORTS];
                                             const unsigned produced = tb710fu_pogo_tp_feed(
                                                 &pogoTrackpad, now, rawContacts, rawCount,
@@ -3736,157 +4070,6 @@ void keys_start(void)
                                             for (unsigned r = 0u; r < produced; ++r) {
                                                 pogo_trackpad_submit(&reports[r]);
                                             }
-                                            {
-                                                int32_t cx = 0, cy = 0;
-                                                uint32_t sampleFlags = 0u;
-                                                if (activeCount >= 2u) {
-                                                    cx = (actX[0] + actX[1]) / 2;
-                                                    cy = (actY[0] + actY[1]) / 2;
-                                                    sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_SCROLL;
-                                                }
-                                                if (outButtons != 0u)
-                                                    sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_BUTTON;
-                                                pogo_wire_publish(now, activeCount, sampleFlags, cx, cy);
-                                            }
-                                            tb710fu_pogo_momentum_cancel(&gPogoMomentum);
-                                        } else {
-                                        if (outButtons != 0u) {
-                                            gPogoState.tapPendingBtn = 0u;
-                                            gPogoState.tapReleaseNs = 0u;
-                                        }
-                                        auto abs32 = [](int32_t v) { return v < 0 ? -v : v; };
-                                        if (activeCount > 0u && gPogoState.prevActiveCount == 0u) {
-                                            gPogoState.tapStartNs = now;
-                                            gPogoState.tapMaxFingers = (uint8_t)activeCount;
-                                            gPogoState.tapStartX = actX[0];
-                                            gPogoState.tapStartY = actY[0];
-                                            gPogoState.tapMoved = false;
-                                            gPogoState.tapPhysClicked = (rawButtons != 0u);
-                                        } else if (activeCount > 0u) {
-                                            if (activeCount > gPogoState.tapMaxFingers) gPogoState.tapMaxFingers = (uint8_t)activeCount;
-                                            if (rawButtons != 0u) gPogoState.tapPhysClicked = true;
-                                            if (activeCount == 1u &&
-                                                (abs32(actX[0] - gPogoState.tapStartX) > 95 || abs32(actY[0] - gPogoState.tapStartY) > 95))
-                                                gPogoState.tapMoved = true;
-                                        } else if (activeCount == 0u && gPogoState.prevActiveCount > 0u) {
-                                            const uint64_t ms = (now >= gPogoState.tapStartNs) ? ((now - gPogoState.tapStartNs) / 1000000ull) : 999ull;
-                                            if (!gPogoState.tapMoved && !gPogoState.tapPhysClicked && outButtons == 0u && ms >= 12ull && ms <= 260ull) {
-                                                if (gPogoState.tapMaxFingers == 1u || gPogoState.tapMaxFingers == 2u) {
-                                                    gPogoState.tapPendingBtn = gPogoState.tapMaxFingers;
-                                                    gPogoState.tapReleaseNs = now + 20000000ull;
-                                                }
-                                            }
-                                        }
-                                        gPogoState.prevActiveCount = (uint8_t)activeCount;
-
-                                        const tb710fu_pogo_gesture_result pogoGest = tb710fu_pogo_gesture_feed(
-                                            &pogoGesture, now, activeCount, actId, actX, actY,
-                                            (unsigned)(rawButtons | gPogoState.btnCommitted));
-                                        if (pogoGest.action != TB710FU_POGO_GESTURE_NONE) {
-                                            switch (pogoGest.action) {
-                                            case TB710FU_POGO_GESTURE_MISSION_CONTROL: kbd_enqueue_tap(0x01u, 0x52u); break;
-                                            case TB710FU_POGO_GESTURE_APP_EXPOSE:      kbd_enqueue_tap(0x01u, 0x51u); break;
-                                            case TB710FU_POGO_GESTURE_SPACE_LEFT:      kbd_enqueue_tap(0x01u, 0x50u); break;
-                                            case TB710FU_POGO_GESTURE_SPACE_RIGHT:     kbd_enqueue_tap(0x01u, 0x4fu); break;
-                                            case TB710FU_POGO_GESTURE_LOOKUP:          kbd_enqueue_tap(0x09u, 0x07u); break;
-                                            default: break;
-                                            }
-                                        }
-                                        if (pogoGest.suppress) {
-                                            gPogoState.tapPendingBtn = 0u;
-                                            gPogoState.tapReleaseNs = 0u;
-                                            gPogoState.touchHavePrev = false;
-                                            gPogoState.trackId = -1;
-                                            gPogoState.accX = gPogoState.accY = 0;
-                                            tb710fu_pogo_scroll_stop(&gPogoState.scroll);
-                                            tb710fu_pogo_momentum_cancel(&gPogoMomentum);
-                                        }
-
-                                        /* Publish every touch frame, including
-                                         * release and three-finger frames, so the
-                                         * userland engine follows gesture state
-                                         * without guessing from wheel counts. */
-                                        {
-                                            int32_t cx = 0, cy = 0;
-                                            uint32_t sampleFlags = 0u;
-                                            if (activeCount >= 2u) {
-                                                cx = (actX[0] + actX[1]) / 2;
-                                                cy = (actY[0] + actY[1]) / 2;
-                                            }
-                                            if (activeCount >= 2u && !pogoGest.suppress)
-                                                sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_SCROLL;
-                                            if (pogoGest.suppress)
-                                                sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_SUPPRESSED;
-                                            if (outButtons != 0u)
-                                                sampleFlags |= TB710FU_POGO_SAMPLE_FLAG_BUTTON;
-                                            pogo_wire_publish(now, activeCount, sampleFlags, cx, cy);
-                                        }
-
-                                        int8_t dx = 0, dy = 0;
-                                        int16_t wheel = 0, pan = 0;
-                                        auto clamp8 = [](int32_t v) -> int8_t { return v > 127 ? 127 : (v < -127 ? -127 : (int8_t)v); };
-                                        if (!pogoGest.suppress && activeCount == 1u) {
-                                            tb710fu_pogo_scroll_stop(&gPogoState.scroll);
-                                            if (gPogoState.touchHavePrev && gPogoState.trackId == actId[0]) {
-                                                const int32_t rdx = actX[0] - gPogoState.touchPrevX;
-                                                const int32_t rdy = actY[0] - gPogoState.touchPrevY;
-                                                if (abs32(rdx) <= 450 && abs32(rdy) <= 450) {
-                                                    const int32_t sx = gPogoState.accX + rdx * 2;
-                                                    const int32_t sy = gPogoState.accY + rdy * 2;
-                                                    const int32_t ox = sx / 3;
-                                                    const int32_t oy = sy / 3;
-                                                    gPogoState.accX = sx - ox * 3;
-                                                    gPogoState.accY = sy - oy * 3;
-                                                    dx = clamp8(ox);
-                                                    dy = clamp8(oy);
-                                                } else {
-                                                    gPogoState.accX = gPogoState.accY = 0;
-                                                }
-                                            } else {
-                                                gPogoState.accX = gPogoState.accY = 0;
-                                            }
-                                            gPogoState.trackId = actId[0];
-                                            gPogoState.touchPrevX = actX[0];
-                                            gPogoState.touchPrevY = actY[0];
-                                            gPogoState.touchHavePrev = true;
-                                        } else if (!pogoGest.suppress && activeCount >= 2u) {
-                                            gPogoState.touchHavePrev = false;
-                                            gPogoState.accX = gPogoState.accY = 0;
-                                            /* Two-finger scroll: average the two
-                                             * contacts into one centroid and let the
-                                             * tracker turn the movement into 16-bit
-                                             * high-resolution counts. Mixing the
-                                             * hands of both fingers keeps a rolling
-                                             * two-finger gesture stable. */
-                                            const int32_t midX = (actX[0] + actX[1]) / 2;
-                                            const int32_t midY = (actY[0] + actY[1]) / 2;
-                                            const struct tb710fu_pogo_scroll_result scroll =
-                                                tb710fu_pogo_scroll_feed(&gPogoState.scroll,
-                                                                         actId[0], actId[1], midX, midY);
-                                            wheel = userScroll ? 0 : scroll.vertical;
-                                            pan = userScroll ? 0 : scroll.horizontal;
-                                            if (scroll.moved) gPogoState.tapMoved = true;
-                                            if (!userScroll)
-                                                tb710fu_pogo_momentum_track(&gPogoMomentum, now,
-                                                                            scroll.horizontal, scroll.vertical);
-                                        } else {
-                                            gPogoState.touchHavePrev = false;
-                                            gPogoState.trackId = -1;
-                                            gPogoState.accX = gPogoState.accY = 0;
-                                            tb710fu_pogo_scroll_stop(&gPogoState.scroll);
-                                            if (!userScroll && !pogoGest.suppress &&
-                                                activeCount == 0u) {
-                                                tb710fu_pogo_momentum_release(&gPogoMomentum, now);
-                                            } else {
-                                                tb710fu_pogo_momentum_cancel(&gPogoMomentum);
-                                            }
-                                        }
-                                        const uint8_t finalBtn = outButtons ? outButtons : (pogoGest.suppress ? 0u : gPogoState.tapPendingBtn);
-                                        if (finalBtn != gPogoState.prevTouchButtons || dx != 0 || dy != 0 ||
-                                            wheel != 0 || pan != 0) {
-                                            gPogoState.prevTouchButtons = finalBtn;
-                                            pogo_mouse_submit(finalBtn, dx, dy, wheel, pan);
-                                        }
                                         }
                                     }
                                 }
@@ -3919,16 +4102,6 @@ void keys_start(void)
                  * userland engine while its lease is active.  Never let a
                  * stale legacy velocity inject wheel counts on top of either. */
                 tb710fu_pogo_momentum_cancel(&gPogoMomentum);
-                if (userScroll && gPogoState.tapPendingBtn != 0u && now >= gPogoState.tapReleaseNs) {
-                    gPogoState.tapPendingBtn = 0u;
-                    gPogoState.tapReleaseNs = 0u;
-                    uint8_t outBtn = gPogoState.btnCommitted;
-                    if (outBtn == 1u && gPogoState.physClickIsRight) outBtn = 2u;
-                    if (outBtn != gPogoState.prevTouchButtons) {
-                        gPogoState.prevTouchButtons = outBtn;
-                        pogo_mouse_submit(outBtn, 0, 0, 0, 0);
-                    }
-                }
                 if (gPogoState.rxFrames == attachRxFrames && retryCount < 6u &&
                     now >= lastKickNs && (now - lastKickNs) >= 1500000000ull) {
                     ++retryCount;

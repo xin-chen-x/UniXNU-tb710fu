@@ -170,24 +170,15 @@ def check_probe_contract():
             f'PE_parse_boot_argn("{name}"' in text for name in (
                 'tb710fu-touch-fuse', 'tb710fu-touch-irq',
                 'tb710fu-input-verbose', 'tb710fu-input-frames')),
-        'pogo_three_finger_gestures': (
-            'tb710fu_pogo_gesture_feed(' in text and
-            'tb710fu_pogo_gesture_reset(&pogoGesture)' in text and
-            all(shortcut in text for shortcut in (
-                'kbd_enqueue_tap(0x01u, 0x52u)',
-                'kbd_enqueue_tap(0x01u, 0x51u)',
-                'kbd_enqueue_tap(0x01u, 0x50u)',
-                'kbd_enqueue_tap(0x01u, 0x4fu)',
-                'kbd_enqueue_tap(0x09u, 0x07u)'))),
-        # Precise scrolling depends on three things staying together: the
-        # tracker that produces sub-count movement, the two-finger branch that
-        # feeds it, and the 16-bit counts reaching the report writer. Losing any
-        # of them silently returns to line notches.
-        'pogo_high_res_scroll': (
-            'tb710fu_pogo_scroll_feed(&gPogoState.scroll' in text and
-            'tb710fu_pogo_scroll_stop(&gPogoState.scroll)' in text and
-            'tb710fu_pogo_scroll_reset(&gPogoState.scroll)' in text and
-            'pogo_mouse_submit(finalBtn, dx, dy, wheel, pan)' in text),
+        # Pogo trackpad is native-only: the hand-written relative mouse,
+        # scroll tracker, tap synthesis and keyboard-shortcut gesture layer
+        # must never feed touches or publish a legacy mouse HID interface.
+        'pogo_legacy_simulation_removed': (
+            'tb710fu_pogo_gesture_feed(' not in text and
+            'pogo_mouse_submit(finalBtn, dx, dy, wheel, pan)' not in text and
+            'create_hid_device("TB710FU Pogo Touchpad"' not in text and
+            'if (!userScroll)' not in text and
+            'OSUnserializeXML(' in text),
         # Caps Lock feedback needs all three links: the LED output report in
         # the keyboard descriptor, the setReport hook that receives it, and the
         # Pogo firmware command that drives the physical indicator.
@@ -211,20 +202,18 @@ def check_probe_contract():
             'TB710FU_POGO_LED_LOCAL_WINDOW_NS' in text and
             'gPogoLedLocalToggleNs' in text and
             '(led & ~TB710FU_HID_KEYBOARD_LED_CAPS)' in text),
-        # Native path: absolute Pogo frames must reach the Magic Trackpad 2
-        # report generator and the new virtual HID device.  When the daemon
-        # lease takes over, the active contacts have to be released first.
+        # Native path: absolute Pogo frames must reach the MTCompactV7
+        # generator and the virtual built-in trackpad unconditionally.
         'pogo_native_trackpad': (
             'tb710fu_pogo_tp_feed(' in text and
             'pogo_trackpad_submit(&reports[r])' in text and
             'tb710fu_pogo_tp_cancel(&pogoTrackpad, at_ns, reports)' in text and
             'tb710fu_pogo_tp_init(&pogoTrackpad);' in text and
-            'if (!userScroll) {' in text and
             'if (pogoTrackpad.active != 0u) flushTrackpad(now);' in text),
         'pogo_native_identity': (
             'kHidPogoTrackpad' in text and
-            'create_hid_device("Magic Trackpad 2", 0x01u, 0x02u, 0x05ACu, 0x0281u,' in text and
-            'device->setProperty("Product", "Magic Trackpad 2");' in text and
+            'create_hid_device("Apple Internal Keyboard / Trackpad", 0x01u, 0x02u, 0x0u, 0x0u,' in text and
+            'device->setProperty("Product", "Apple Internal Keyboard / Trackpad");' in text and
             'device->setProperty("Manufacturer", "Apple Inc.");' in text and
             'device->setProperty("Transport", "FIFO");' in text and
             'device->setProperty("ModelNumber", "Mac14,6");' in text and
