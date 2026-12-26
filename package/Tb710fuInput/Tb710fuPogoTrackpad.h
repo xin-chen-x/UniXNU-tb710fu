@@ -7,14 +7,14 @@
  * nine byte finger records.  Pogo hardware reports four raw contacts with
  * logical coordinates X 0..3211 and Y 0..1879.  The generator maps them onto
  * the trackpad logical surface (X 0..8134, Y 0..5206), tracks down/up state
- * and the frame age of each raw contact id, and emits the start/dwell/track/
- * stop records the native HID stack expects.
+ * for each raw contact id, and emits the Start/Active/Stop states the native
+ * HID stack expects.
  *
  * Report 0x02 layout:
  *   [0]      0x02
  *   [1]      Button (0/1)
  *   [2..6]   unused
- *   [7]      TouchActive: 0x03 while a contact is down, else 0x02
+ *   [7]      TouchActive: 0x03 while a contact or button is active, else 0x02
  *   [8]      0x31 (multitouch payload marker)
  *   [9..11]  19-bit millisecond timestamp, ((ms << 3) | 4), little endian
  *   [12..]   finger records
@@ -22,13 +22,8 @@
  * Finger record (9 bytes, little endian bit fields):
  *   bits  0..12   signed 13-bit X = scaled_x - 4067
  *   bits 13..25   signed 13-bit Y = -(scaled_y - 2603)
- *   byte 3 bits 2..7 (the six bits above x/y) carry the touch state/type
- *   pattern, ORed with the top two y bits:
- *                   0x20 first frame of a new contact (size 0)
- *                   0x70 second frame (size 8)
- *                   0x94,0x90,0x8C,0x88 steady tracking, one value per
- *                     logical finger slot; size grows 16 then 32
- *                   0xF4 contact lifted (size 0)
+ *   bits 26..28   finger type (2..5 index/middle/ring/little)
+ *   bits 29..31   state: 0x03 start, 0x04 active, 0x07 stop
  *   byte 4..7     touch major, touch minor, size, pressure
  *   byte 8        identifier (1..15) in the low nibble, angle 4 in bits 5..7
  */
@@ -49,6 +44,9 @@ extern "C" {
 
 #define TB710FU_POGO_TP_PHYSICAL_X        870u   /* 87.0 mm in 0.01 mm units */
 #define TB710FU_POGO_TP_PHYSICAL_Y        490u   /* 49.0 mm in 0.01 mm units */
+/* The native engine is calibrated for the Magic Trackpad 2 surface. */
+#define TB710FU_MT2_SURFACE_WIDTH         15600u /* 156.00 mm in 0.01 mm units */
+#define TB710FU_MT2_SURFACE_HEIGHT        11040u /* 110.40 mm in 0.01 mm units */
 
 #define TB710FU_MT2_MAX_X                 8134
 #define TB710FU_MT2_MAX_Y                 5206
@@ -60,10 +58,10 @@ extern "C" {
                                            TB710FU_MT2_FINGER_BYTES * TB710FU_MT2_MAX_FINGERS)
 #define TB710FU_POGO_TP_MAX_REPORTS       4u
 
-#define TB710FU_MT2_STATE_START           0x20u
-#define TB710FU_MT2_STATE_DWELL           0x70u
-#define TB710FU_MT2_STATE_TRACK           0x94u
-#define TB710FU_MT2_STATE_STOP            0xF4u
+#define TB710FU_MT2_STATE_INACTIVE        0x00u
+#define TB710FU_MT2_STATE_START           0x03u
+#define TB710FU_MT2_STATE_ACTIVE          0x04u
+#define TB710FU_MT2_STATE_STOP            0x07u
 
 #define TB710FU_MT2_FINGER_UNDEFINED      0u
 #define TB710FU_MT2_FINGER_INDEX          2u
@@ -84,7 +82,6 @@ struct tb710fu_pogo_tp_report {
 struct tb710fu_pogo_tp_state {
     uint16_t active;               /* raw ids currently down */
     uint8_t finger_type[TB710FU_POGO_TP_RAW_IDS];
-    uint8_t age[TB710FU_POGO_TP_RAW_IDS]; /* consecutive frames, saturates at 4 */
     uint16_t last_x[TB710FU_POGO_TP_RAW_IDS];
     uint16_t last_y[TB710FU_POGO_TP_RAW_IDS];
     uint8_t last_button;
