@@ -62,10 +62,3 @@ Clean-room [UniXNU](https://github.com/UniXNU/UniXNU) port bringing native **mac
 - **USB 3.0 OTG & CDC**: `Tb710fuOtg` defaults to `kern.tb710fu_otg_usb3=8` (5 Gbps); pass `tb710fu-otg-usb3=0` for USB 2.0 fallback.
 - **WCN7850 Coexistence**: `Tb710fuBluetoothPower.c` must not pull `WLAN_EN` (GPIO 16) low while Wi-Fi PCIe is active.
 
-## Credits & Sponsor
-
-- **References**: [UniXNU](https://github.com/UniXNU/UniXNU), [breezeczz/UniXNU-caihong](https://github.com/breezeczz/UniXNU-caihong), [fakerUZI/tb710fu-macos](https://github.com/fakerUZI/tb710fu-macos), [progt measurements](docs/PROGT_PERIPHERALS.md).
-
-<img src="assets/sponsor/reward-qrcode.png" alt="赞赏码 · 无名" width="220">
-
-扫码赞赏，金额随意；赞赏纯属自愿，不换功能排期或技术支持。完整说明见 [`docs/SPONSOR.md`](docs/SPONSOR.md)。
