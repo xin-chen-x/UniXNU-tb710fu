@@ -63,6 +63,7 @@ extern "C" uint32_t tb710fu_rpmh_irq_update(uintptr_t address, uint32_t mask, ui
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSKext.h>
 #include <libkern/c++/OSString.h>
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/libkern.h>
@@ -251,6 +252,9 @@ IOBufferMemoryDescriptor *gTrackpadReport = nullptr;
 uint8_t gPogoTrackpadGetReply[160];
 size_t gPogoTrackpadGetReplyLength = 0u;
 bool gPogoTrackpadGetReplyValid = false;
+bool gPogoNativeKextLoadAttempted = false;
+int gPogoNativeKextLoadResult = -1;
+int gPogoMultitouchKextLoadResult = -1;
 
 /* OPD Touch Control / Gesture / 6KRO Virtual Keyboard state */
 volatile uint32_t gTouchActiveMode = opd2515_touch::kModeTouch;
@@ -1650,6 +1654,28 @@ void pogo_trackpad_submit(const struct tb710fu_pogo_tp_report *report)
     note_hid_interaction();
     (void)submit_report(gPogoTrackpadDevice, gBuf->pogoTrackpadVtable,
                         gPogoTrackpadReport, report->bytes, report->length);
+}
+
+void load_native_trackpad_kext()
+{
+    if (gPogoNativeKextLoadAttempted) return;
+    gPogoNativeKextLoadAttempted = true;
+    /* macOS 27.3 no longer exposes a generic Apple Magic Trackpad parser.
+     * The native AppleMultitouchTrackpadHIDEventDriver personality lives in
+     * AppleTopCaseDriverV2.kext, which is linked into this prelinked kernel
+     * but is not loaded on a non-Apple-topcase board.  Load that Apple kext
+     * through the kernel's own kext manager so its IOHIDInterface
+     * personalities participate in matching the virtual trackpad. */
+    const OSReturn multitouch = OSKext::loadKextWithIdentifier(
+        "com.apple.driver.AppleMultitouchDriver", false, false,
+        kOSKextExcludeNone, kOSKextExcludeNone, nullptr);
+    gPogoMultitouchKextLoadResult = (int)multitouch;
+    const OSReturn result = OSKext::loadKextWithIdentifier(
+        "com.apple.driver.AppleTopCaseDriverV2", false, false,
+        kOSKextExcludeNone, kOSKextExcludeNone, nullptr);
+    gPogoNativeKextLoadResult = (int)result;
+    TB710FU_LOG("pogo: AppleMultitouchDriver load=0x%x AppleTopCaseDriverV2 load=0x%x\n",
+                (unsigned)multitouch, (unsigned)result);
 }
 
 IOLock *gKeyboardLock = nullptr;
@@ -3096,9 +3122,14 @@ void keys_start(void)
         }
     }
 
+    load_native_trackpad_kext();
     gPogoTrackpadDevice = create_hid_device("Magic Trackpad 2", 0x01u, 0x02u, 0x05ACu, 0x0281u,
                                             gBuf->pogoTrackpadVtable, kHidPogoTrackpad);
     if (gPogoTrackpadDevice) {
+        gPogoTrackpadDevice->setProperty("Tb710fuNativeKextLoad",
+                                         (unsigned)gPogoNativeKextLoadResult, 32);
+        gPogoTrackpadDevice->setProperty("Tb710fuMultitouchKextLoad",
+                                         (unsigned)gPogoMultitouchKextLoadResult, 32);
         if (start_hid_device(gPogoTrackpadDevice, "Magic Trackpad 2")) {
             gPogoTrackpadReport = IOBufferMemoryDescriptor::withCapacity(TB710FU_MT2_REPORT_MAX, kIODirectionNone);
             TB710FU_LOG("pogo: native Magic Trackpad 2 HID ready (%p)\n", (void *)gPogoTrackpadDevice);

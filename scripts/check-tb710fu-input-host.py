@@ -242,6 +242,11 @@ def check_probe_contract():
             'tb710fu_pogo_tp_make_reply(request' in text and
             'gPogoTrackpadGetReply' in text and
             'gPogoTrackpadGetReplyValid' in text),
+        'pogo_native_kext_load': (
+            'OSKext::loadKextWithIdentifier(' in text and
+            '"com.apple.driver.AppleTopCaseDriverV2"' in text and
+            'load_native_trackpad_kext();' in text and
+            'Tb710fuNativeKextLoad' in text),
         # The old in-kernel wheel momentum must not duplicate the native stack
         # or the userland daemon.
         'pogo_no_legacy_momentum_injection': (
