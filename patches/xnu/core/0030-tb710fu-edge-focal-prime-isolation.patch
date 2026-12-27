@@ -1,20 +1,20 @@
 From: TB710FU clean board
-Subject: [PATCH] Give focal foreground app exclusive X4 priority, isolate compositor/bg daemons, and fix P1->P0 ping-pong
+Subject: [PATCH] Give focal foreground app exclusive X4 priority, isolate compositor/bg daemons without 6T E0 crowding, and fix P1->P0 ping-pong
 
 On SM8650Q-AB (E0=cpu0 A520, P0=cpu1..2 APC2 A720-high, P1=cpu3..4 APC1
 A720-low, P2=cpu5 Cortex-X4):
 1. Isolate Cortex-X4 (P2) for the focused foreground app (THREAD_GROUP_FLAGS_UI_APP
-   | THREAD_GROUP_FLAGS_GAME_MODE): route background/efficient daemons to E0/P0,
-   keep WindowServer/compositor (THREAD_GROUP_FLAGS_CRITICAL) on fast P0 (2x
-   A720-high), and deflect non-focal daemons onto idle P0 whenever X4 is busy,
-   while still letting idle-X4 CLI benchmarks (Geekbench 7 SC) run at 3302.4 MHz.
+   | THREAD_GROUP_FLAGS_GAME_MODE): route background/efficient daemons to idle E0/P0
+   only when P0 is not saturated (preventing 6T all-core benchmarks from crowding
+   the single A520 straggler cpu0), keep WindowServer/compositor on fast P0, and
+   deflect non-focal daemons onto idle P0 whenever X4 is busy while still letting
+   idle-X4 CLI benchmarks (Geekbench 7 SC) run at 3302.4 MHz.
 2. In sched_edge_balance(), rank focal UI threads strictly above other threads
    and skip compositor/efficient daemons when X4 pulls work after going idle.
 3. In sched_edge_thread_avoid_processor(), gate 0048 P1->P0 compaction on P0
    EWMA load == 0 (instead of instantaneous PROCESSOR_IDLE) so multi-threaded
-   Unity/game semaphore worker pools on P1 do not ping-pong to P0 thousands of
-   times per second, while still draining P1 to PSCI power-collapse within 10 ms
-   when idle.
+   semaphore worker pools on P1 do not ping-pong to P0 thousands of times per
+   second, while still draining P1 to PSCI power-collapse within 10 ms when idle.
 
 Origin-Commit: none (original)
 Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
@@ -85,17 +85,11 @@ Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
  						best_cpu = cpuid;
  					}
  				}
-@@ -6327,13 +6344,64 @@
+@@ -6327,13 +6344,62 @@
  
  	pset_id_t prime_pset = os_atomic_load(&sched_edge_default_prime_pset_id, relaxed);
  	if (prime_pset != PSET_ID_INVALID && preferred_pset->pset_id == prime_pset) {
 -		if ((preferred_pset->cpu_state_map[PROCESSOR_IDLE] & preferred_pset->recommended_bitmask) != 0) {
--			goto migrate_candidate_available_check;
--		}
--		if ((*options_inout & SCHED_CSW) &&
--		    current_processor()->processor_set == preferred_pset &&
--		    preferred_pset->pset_clutch_root.scr_thr_count == 0) {
--			goto migrate_candidate_available_check;
 +		sched_clutch_t mcl = sched_clutch_for_thread(thread);
 +		struct thread_group *mtg = (mcl != NULL) ? mcl->sc_tg : NULL;
 +		uint32_t mflags = (mtg != NULL) ? thread_group_get_flags(mtg) : 0u;
@@ -104,26 +98,28 @@ Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
 +		    ((mflags & (THREAD_GROUP_FLAGS_EFFICIENT | THREAD_GROUP_FLAGS_BEST_EFFORT)) != 0u);
 +		bool is_comp = !is_focal && ((mflags & THREAD_GROUP_FLAGS_CRITICAL) != 0u);
 +		bool prime_idle = ((preferred_pset->cpu_state_map[PROCESSOR_IDLE] & preferred_pset->recommended_bitmask) != 0);
++		pset_id_t p0_id = os_atomic_load(&sched_edge_default_p_pset_id, relaxed);
++		processor_set_t p0_ps = (p0_id != PSET_ID_INVALID) ? pset_for_id(p0_id) : NULL;
++		bool p0_idle = (p0_ps != NULL && (p0_ps->cpu_state_map[PROCESSOR_IDLE] & p0_ps->recommended_bitmask) != 0);
 +		if (is_bg) {
-+			pset_id_t e_id = os_atomic_load(&sched_edge_default_e_pset_id, relaxed);
-+			processor_set_t e_ps = (e_id != PSET_ID_INVALID) ? pset_for_id(e_id) : NULL;
-+			if (e_ps != NULL && (e_ps->cpu_state_map[PROCESSOR_IDLE] & e_ps->recommended_bitmask) != 0) {
-+				selected_pset = e_ps;
-+				goto migrate_candidate_available_check;
-+			}
-+			pset_id_t p0_id = os_atomic_load(&sched_edge_default_p_pset_id, relaxed);
-+			processor_set_t p0_ps = (p0_id != PSET_ID_INVALID) ? pset_for_id(p0_id) : NULL;
-+			if (p0_ps != NULL && (p0_ps->cpu_state_map[PROCESSOR_IDLE] & p0_ps->recommended_bitmask) != 0) {
++			/* Route background/efficient daemons off X4 onto idle E0 only when P0
++			 * is not saturated (so 6T all-core benchmarks never crowd the single
++			 * A520 straggler cpu0), else prefer idle P0 before falling through. */
++			if (p0_idle) {
++				pset_id_t e_id = os_atomic_load(&sched_edge_default_e_pset_id, relaxed);
++				processor_set_t e_ps = (e_id != PSET_ID_INVALID) ? pset_for_id(e_id) : NULL;
++				if (e_ps != NULL && (e_ps->cpu_state_map[PROCESSOR_IDLE] & e_ps->recommended_bitmask) != 0) {
++					selected_pset = e_ps;
++					goto migrate_candidate_available_check;
++				}
 +				selected_pset = p0_ps;
 +				goto migrate_candidate_available_check;
 +			}
 +		} else if (is_comp) {
 +			/* Keep WindowServer/compositor on fast P0 (2x A720-high) instead of
 +			 * preempting the focal foreground app on Cortex-X4 (P2). */
-+			pset_id_t p0_id = os_atomic_load(&sched_edge_default_p_pset_id, relaxed);
-+			processor_set_t p0_ps = (p0_id != PSET_ID_INVALID) ? pset_for_id(p0_id) : NULL;
 +			if (p0_ps != NULL && p0_ps->recommended_bitmask != 0) {
-+				if ((p0_ps->cpu_state_map[PROCESSOR_IDLE] & p0_ps->recommended_bitmask) != 0) {
++				if (p0_idle) {
 +					selected_pset = p0_ps;
 +					goto migrate_candidate_available_check;
 +				}
@@ -134,17 +130,17 @@ Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
 +					goto migrate_candidate_available_check;
 +				}
 +			}
-+		} else if (!is_focal && !prime_idle) {
++		} else if (!is_focal && !prime_idle && p0_idle) {
 +			/* Non-focal daemon while X4 is already occupied: spill immediately to
-+			 * idle P0 (or P1) so it never preempts the focal foreground app on X4;
-+			 * when X4 is idle (e.g. CLI Geekbench SC), it still uses X4 at 3302 MHz. */
-+			pset_id_t p0_id = os_atomic_load(&sched_edge_default_p_pset_id, relaxed);
-+			processor_set_t p0_ps = (p0_id != PSET_ID_INVALID) ? pset_for_id(p0_id) : NULL;
-+			if (p0_ps != NULL && (p0_ps->cpu_state_map[PROCESSOR_IDLE] & p0_ps->recommended_bitmask) != 0) {
-+				selected_pset = p0_ps;
-+				goto migrate_candidate_available_check;
-+			}
-+		}
++			 * idle P0 so it never preempts the focal foreground app on X4; when X4
++			 * is idle (e.g. CLI Geekbench SC), it still uses X4 at 3302.4 MHz. */
++			selected_pset = p0_ps;
+ 			goto migrate_candidate_available_check;
+ 		}
+-		if ((*options_inout & SCHED_CSW) &&
+-		    current_processor()->processor_set == preferred_pset &&
+-		    preferred_pset->pset_clutch_root.scr_thr_count == 0) {
+-			goto migrate_candidate_available_check;
 +		if (!is_bg && !is_comp) {
 +			if (prime_idle) {
 +				goto migrate_candidate_available_check;
