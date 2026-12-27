@@ -48,7 +48,6 @@ static void prepare(proc_t p, user_addr_t a) { (void)p; (void)a; ++network; }
 #define clean_stale_network_interfaces prepare
 #define repair_wifi_service prepare
 #define dedup_wifi_services prepare
-#define seed_preferred_order prepare
 #define install_bt_power_agent prepare
 static int mkdir(proc_t p, struct mkdir_args *a, int32_t *r) {
     (void)p; (void)r; assert(a->mode == 0755); return EEXIST;
@@ -124,7 +123,7 @@ static void boot(const char *jobs, int expected) {
     int n = notified, prep = network;
     int rc = native_boot_watchdog_policy_apply(NULL, (uintptr_t)scratch);
     assert(rc == expected && tb710fu_watchdog_policy_status == expected);
-    assert(notified == n + 1 && network == prep + 5);
+    assert(notified == n + 1 && network == prep + 4);
 }
 
 int main(void) {

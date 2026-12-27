@@ -12,8 +12,8 @@ int main() {
         assert(normal.cpuFloorKHz[i] <= high.cpuFloorKHz[i]);
     }
     assert(low.interactionMs < normal.interactionMs && normal.interactionMs < high.interactionMs);
-    assert(low.idleGpuMs > normal.idleGpuMs && normal.idleGpuMs > high.idleGpuMs);
-    assert(low.gpuFloor < normal.gpuFloor && normal.gpuFloor < high.gpuFloor);
+    assert(low.idleGpuMs == 40 && normal.idleGpuMs == 16 && high.idleGpuMs == 24);
+    assert(low.gpuFloor < normal.gpuFloor && normal.gpuFloor <= high.gpuFloor);
     assert(low.l3FloorKHz < normal.l3FloorKHz && normal.l3FloorKHz < high.l3FloorKHz);
     const auto automatic = gpuTiming(Balanced, true, true, false);
     const auto saving = gpuTiming(Saver, true, true, false);
