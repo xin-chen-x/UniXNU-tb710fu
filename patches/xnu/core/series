@@ -27,3 +27,4 @@
 0027-tb710fu-csops-entitlements-teamid.patch
 0028-tb710fu-edge-no-premature-ecore-spill.patch
 0029-tb710fu-edge-keep-kernel-off-prime.patch
+0030-tb710fu-edge-focal-prime-isolation.patch

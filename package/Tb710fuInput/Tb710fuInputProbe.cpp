@@ -32,6 +32,8 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include "ArmCpuSleep.h"
 #include "Tb710fuStandby.h"
 #include "Tb710fuTouchPacing.h"
@@ -1509,6 +1511,7 @@ void pogo_keyboard_submit(const uint8_t report[8])
 }
 
 extern "C" unsigned native_legacy_vblank_hz(void) __attribute__((weak_import));
+extern "C" uint32_t tb710fu_a750_busy_pct(void) __attribute__((weak_import));
 
 uint8_t gPrevTouchIds[TB710FU_HID_TOUCH_MAX_CONTACTS];
 uint16_t gPrevTouchX[TB710FU_HID_TOUCH_MAX_CONTACTS];
@@ -1516,27 +1519,54 @@ uint16_t gPrevTouchY[TB710FU_HID_TOUCH_MAX_CONTACTS];
 unsigned gPrevTouchCount = 0u;
 TbTouchPacing gTouchPacing = {};
 TbTouchPacing gPointerPacing = {};
+int gTouchHzOverride = 0; // 0=auto (60 Hz during 3D GPU load, <=120 Hz desktop), 30..240=fixed
+struct sysctl_oid gTouchHzOid;
+
+int touchHzControl(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
+{
+    int val = __atomic_load_n(&gTouchHzOverride, __ATOMIC_RELAXED);
+    const int err = sysctl_handle_int(oid, &val, 0, req);
+    if (err || !req->newptr) return err;
+    if (val != 0 && (val < 30 || val > 240)) return EINVAL;
+    __atomic_store_n(&gTouchHzOverride, val, __ATOMIC_RELAXED);
+    return 0;
+}
+
+void registerTouchHzSysctl(void)
+{
+    uint32_t parsed = 0u;
+    if (PE_parse_boot_argn("tb710fu-touch-hz", &parsed, sizeof(parsed)) &&
+        parsed >= 30u && parsed <= 240u) {
+        __atomic_store_n(&gTouchHzOverride, static_cast<int>(parsed), __ATOMIC_RELAXED);
+    }
+    auto &oid = gTouchHzOid;
+    oid.oid_parent = &sysctl__kern_children;
+    oid.oid_number = OID_AUTO;
+    oid.oid_kind = int(CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_OID2);
+    oid.oid_name = "tb710fu_touch_hz";
+    oid.oid_handler = touchHzControl;
+    oid.oid_fmt = "I";
+    oid.oid_descr = "Continuous touch drag HID rate in Hz (0=auto: 60Hz 3D / 120Hz desktop)";
+    oid.oid_version = SYSCTL_OID_VERSION;
+    sysctl_register_oid(&oid);
+}
 
 inline uint64_t dynamic_touch_pace_ticks(void)
 {
-    static uint32_t overrideHz = 0u;
-    static bool overrideChecked = false;
-    if (!overrideChecked) {
-        uint32_t parsed = 0u;
-        if (PE_parse_boot_argn("tb710fu-touch-hz", &parsed, sizeof(parsed)) &&
-            parsed >= 30u && parsed <= 240u) {
-            overrideHz = parsed;
-        }
-        overrideChecked = true;
-    }
-    unsigned paceHz = overrideHz;
+    const int overrideVal = __atomic_load_n(&gTouchHzOverride, __ATOMIC_RELAXED);
+    unsigned paceHz = (overrideVal >= 30 && overrideVal <= 240) ? static_cast<unsigned>(overrideVal) : 0u;
     if (!paceHz) {
-        unsigned vblankHz = native_legacy_vblank_hz ? native_legacy_vblank_hz() : 0u;
-        if (vblankHz < 30u || vblankHz > 480u) vblankHz = 120u;
-        // Cap continuous drag HID pacing at <= 120 Hz (1x on <=120 Hz panels, 120 Hz on 144 Hz)
-        // so Catalyst/PlayCover/AppKit main threads are not flooded at 240 Hz while keeping
-        // touch-down/up transitions immediate via topologyChanged.
-        paceHz = (vblankHz > 120u) ? 120u : vblankHz;
+        // During active 3D rendering (smoothed GPU busy >= 15%), pace continuous
+        // finger-drag HID reports at 60 Hz so macOS Catalyst AppKit/Gestures does
+        // not run 2-3 redundant deserializations per game frame on main-thread;
+        // desktop scrolling stays at up to 120 Hz and tap/lift remain 0-latency.
+        if (tb710fu_a750_busy_pct && tb710fu_a750_busy_pct() >= 15u) {
+            paceHz = 60u;
+        } else {
+            unsigned hz = native_legacy_vblank_hz ? native_legacy_vblank_hz() : 0u;
+            if (hz < 30u || hz > 480u) hz = 120u;
+            paceHz = (hz > 120u) ? 120u : hz;
+        }
     }
     unsigned hz = paceHz;
     uint64_t ticks = 0u;
@@ -3618,6 +3648,7 @@ void input_worker(void *, wait_result_t)
 {
     /* Brief settle so IOKit root/resources initialize before probing QUP1/SPMI/I2C. */
     IOSleep(500);
+    registerTouchHzSysctl();
 
     tb710fu_backlight_init();
 

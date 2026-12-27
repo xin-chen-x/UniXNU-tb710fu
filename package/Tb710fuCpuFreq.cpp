@@ -737,10 +737,10 @@ void governorThread(void *, wait_result_t) {
         const auto &thermalPol = TbPower::thermalPolicy(mode);
         // Mode-aware SM8650 thermal envelope (Saver: 82/87C, Balanced: 88/92C,
         // Performance: 89/93C) keeps high-FPS gaming uncapped while protecting silicon.
-        // Upstream pl346 additionally drives a smooth linear envelope from CPU TSENS
-        // (tsens0+tsens1) decoupled from GPU die temp (Saver 78..87C, Balanced
-        // 84..92C, Performance 86..94C); fork retains static caps here pending full
-        // CPU-TSENS linear-taper unification.
+        // Upstream pl365 drives a smooth linear envelope from CPU TSENS (tsens0+tsens1)
+        // decoupled from GPU die temp plus a workload-aware anti-LMh knee; fork retains
+        // static caps here pending full CPU-TSENS linear-taper unification, but adopts
+        // the screen-off fast-down hold.
         static constexpr uint32_t kWarmCapKHz[kDomains] = {
             1900800u, 2649600u, 2956800u, 2649600u
         };
@@ -750,7 +750,7 @@ void governorThread(void *, wait_result_t) {
         const uint32_t *thermalCapKHz = (gpuTemp >= thermalPol.cpuHotTemp)
                                             ? kHotCapKHz
                                             : ((gpuTemp >= thermalPol.cpuWarmTemp) ? kWarmCapKHz : nullptr);
-        const unsigned downHold = (mode == TbPower::Performance && fastPoll) ? 12u : (fastPoll ? 7u : 3u);
+        const unsigned downHold = screenOff ? 1u : ((mode == TbPower::Performance && fastPoll) ? 12u : (fastPoll ? 7u : 3u));
         unsigned newlyReady = 0;
         IOLockLock(gLock);
         for (unsigned d = 0; d < kDomains; ++d) {
@@ -895,6 +895,10 @@ void governorThread(void *, wait_result_t) {
                 } else if (!framing && !sustained) {
                     wantL3 = ceilL3;
                 }
+                if (screenOff) {
+                    const unsigned offL3 = (gL3Levels.count - 1) / 4u;
+                    if (wantL3 > offL3) wantL3 = offL3;
+                }
                 if (gpuTemp >= 900) {
                     const unsigned thermL3 = (gL3Levels.count - 1) * 90u / 100u;
                     if (wantL3 > thermL3) wantL3 = thermL3;
@@ -970,6 +974,7 @@ void governorThread(void *, wait_result_t) {
                     if (wantDdr < floorDdr) wantDdr = floorDdr;
                 }
                 if (mode == TbPower::Saver && wantDdr > 6u) wantDdr = 6u;
+                if (screenOff && wantDdr > 2u) wantDdr = 2u;
                 if (gpuTemp >= 910 && wantDdr > 8u) {
                     wantDdr = 8u;
                 }
