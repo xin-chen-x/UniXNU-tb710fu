@@ -57,6 +57,7 @@ extern "C" uint32_t tb710fu_rpmh_irq_update(uintptr_t address, uint32_t mask, ui
 #include <IOKit/IOService.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
+#include <mach/mach_time.h>
 #include <kern/thread.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSBoolean.h>
@@ -458,9 +459,16 @@ int gTouchFwAddonRc = -1;
 
 uint64_t now_ns(void)
 {
-    uint64_t ns = 0;
-    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-    return ns;
+    static uint32_t tbNumer = 0u;
+    static uint32_t tbDenom = 0u;
+    if (tbNumer == 0u || tbDenom == 0u) {
+        mach_timebase_info_data_t info = {};
+        clock_timebase_info(&info);
+        tbNumer = info.numer ? info.numer : 1u;
+        tbDenom = info.denom ? info.denom : 1u;
+    }
+    const uint64_t ticks = mach_absolute_time();
+    return (ticks / tbDenom) * tbNumer + ((ticks % tbDenom) * tbNumer) / tbDenom;
 }
 
 void compute_display_container_uuid(char out[37])
@@ -1602,6 +1610,20 @@ void pogo_trackpad_submit(const struct tb710fu_pogo_tp_report *report)
     gPogoTpDiagStats[5] = report->bytes[1];
     gPogoTpDiagStats[6] = report->bytes[7];
     gPogoTpDiagStats[7] = report->length > 15u ? report->bytes[15] : 0u;
+    {
+        /* Diagnostics: raw ticks, both ns conversions, and the full 21-bit
+         * timestamp in the report.  Slots 10/11/13/15 are otherwise unused on
+         * the trackpad (setReport diagnostics are zero for this interface). */
+        const uint64_t tickNow = mach_absolute_time();
+        uint64_t oldNs = 0u;
+        absolutetime_to_nanoseconds(tickNow, &oldNs);
+        gPogoTpDiagStats[10] = (uint32_t)tickNow;
+        gPogoTpDiagStats[11] = (uint32_t)now_ns();
+        gPogoTpDiagStats[13] = (uint32_t)oldNs;
+        gPogoTpDiagStats[15] =
+            (((uint32_t)report->bytes[1] | ((uint32_t)report->bytes[2] << 8) |
+              ((uint32_t)report->bytes[3] << 16)) >> 3);
+    }
     if (result == kIOReturnSuccess) {
         __atomic_add_fetch(&gPogoTpDiagStats[1], 1u, __ATOMIC_RELAXED);
     } else {
