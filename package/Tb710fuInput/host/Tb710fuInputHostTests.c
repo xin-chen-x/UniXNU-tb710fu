@@ -1978,6 +1978,49 @@ static void test_pogo_trackpad_pure_move_and_freeze(void)
     CHECK_EQ(y, last_y);
 }
 
+static void test_pogo_trackpad_ts21_wrap(void)
+{
+    /* The 21-bit ms timestamp wraps every 0x200000 ms (~34.95 min).  A plain
+     * signed subtraction of the masked values sees the wrap as a backwards
+     * jump and pins the timestamp to the +1 ms fallback forever. */
+    struct tb710fu_pogo_tp_state state;
+    struct tb710fu_pogo_tp_contact contacts[1];
+    struct tb710fu_pogo_tp_report reports[TB710FU_POGO_TP_MAX_REPORTS];
+    uint64_t t = 1000000000ull;
+    unsigned n;
+
+    tb710fu_pogo_tp_init(&state);
+    /* Establish epoch_ns at t via an empty frame (no contact, no button). */
+    CHECK_EQ(tb710fu_pogo_tp_feed(&state, t, NULL, 0u, 0u, reports), 0u);
+    mt2_contact(&contacts[0], 3u, 1u, 1000u, 900u);
+    /* First touch lands 3 ms before the wrap. */
+    n = tb710fu_pogo_tp_feed(&state, t + (0x1FFFFFull - 3u) * 1000000ull,
+                             contacts, 1u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(mt_header_ts21(reports[0].bytes), 0x1FFFFCu);
+
+    /* +8 ms crosses the wrap: ts21 must be 4, not a +1 ms fallback. */
+    mt2_contact(&contacts[0], 3u, 1u, 1200u, 900u);
+    n = tb710fu_pogo_tp_feed(&state, t + (0x200000ull + 5u) * 1000000ull,
+                             contacts, 1u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(mt_header_ts21(reports[0].bytes), 5u);
+
+    /* Subsequent frames stay on real time after the wrap. */
+    mt2_contact(&contacts[0], 3u, 1u, 1400u, 900u);
+    n = tb710fu_pogo_tp_feed(&state, t + (0x200000ull + 21u) * 1000000ull,
+                             contacts, 1u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(mt_header_ts21(reports[0].bytes), 21u);
+
+    /* A long idle gap (> half the 21-bit range) also resyncs to target_ms. */
+    mt2_contact(&contacts[0], 3u, 1u, 1600u, 900u);
+    n = tb710fu_pogo_tp_feed(&state, t + (0x200000ull + 21u + 1200000ull) * 1000000ull,
+                             contacts, 1u, 0u, reports);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ(mt_header_ts21(reports[0].bytes), (21u + 1200000u) & 0x1FFFFFu);
+}
+
 int main(void)
 {
     test_backlight_panel();
@@ -1993,6 +2036,7 @@ int main(void)
     test_pogo_key_state_machine();
     test_pogo_trackpad_descriptor();
     test_pogo_trackpad_reports();
+    test_pogo_trackpad_ts21_wrap();
     test_pogo_trackpad_features();
     test_pogo_trackpad_curve_scale();
     test_pogo_trackpad_pure_move_and_freeze();

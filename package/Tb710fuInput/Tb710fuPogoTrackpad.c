@@ -126,18 +126,30 @@ static uint16_t scale_coordinate(uint16_t value, uint16_t input_max, uint16_t ou
 static uint32_t next_ts21(struct tb710fu_pogo_tp_state *state, uint64_t at_ns)
 {
     uint32_t target_ms;
+    int32_t delta;
 
     if (at_ns < state->epoch_ns) at_ns = state->epoch_ns;
     target_ms = (uint32_t)((at_ns - state->epoch_ns) / 1000000ull) & 0x1FFFFFu;
     if (!state->ts_started) {
         state->ts_started = 1u;
         state->last_ts21 = target_ms;
-    } else if ((int32_t)(target_ms - state->last_ts21) <= 0) {
-        /* MultitouchSupport needs dt > 0: bursts within the same millisecond
-         * get consecutive +1 ms stamps instead of duplicate timestamps. */
-        state->last_ts21 = (state->last_ts21 + 1u) & 0x1FFFFFu;
     } else {
-        state->last_ts21 = target_ms;
+        /* Signed 21-bit modular distance: a wrap from 0x1FFFFF to 0 is a small
+         * positive step, not a backwards jump.  A plain (int32_t) subtraction
+         * of the masked values misclassifies every ~34.95 min wrap as time
+         * going backwards and pins the driver to the +1 ms fallback forever,
+         * making MultitouchSupport ignore the first ~0.4 s of each touch. */
+        delta = (int32_t)((target_ms - state->last_ts21) & 0x1FFFFFu);
+        if (delta >= 0x100000) delta -= 0x200000;
+        if (delta > 0 || delta < -1000) {
+            /* Normal forward progress (including wrap) or a long idle gap:
+             * adopt the real timestamp.  Only same-millisecond bursts and
+             * tiny backward jitter get consecutive +1 ms stamps so
+             * MultitouchSupport always sees dt > 0. */
+            state->last_ts21 = target_ms;
+        } else {
+            state->last_ts21 = (state->last_ts21 + 1u) & 0x1FFFFFu;
+        }
     }
     return state->last_ts21;
 }
