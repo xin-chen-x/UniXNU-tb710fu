@@ -1,0 +1,117 @@
+From: TB710FU clean board
+Subject: [PATCH] Keep kernel service thread groups on P0 (APC2 A720-high) to eliminate X4 preemption
+
+On SM8650Q-AB 4-cluster Edge topology (E0=cpu0 A520, P0=cpu1..2 APC2
+A720-high, P1=cpu3..4 APC1 A720-low, P2=cpu5 Cortex-X4 Prime), routing
+FIXPRI/FG/IN/DF of all thread groups to P2 caused kernel service thread
+groups (THREAD_GROUP_SYSTEM, VM, IO_STORAGE, PERF_CONTROLLER, CELLULAR —
+including 6 ms cpufreq/GPU DCVS polls, IOWorkLoop drivers, UFS, Wi-Fi,
+and VM compressor running at FIXPRI pri 81..95) to preempt single-thread
+foreground apps (Genshin Impact main thread, Geekbench SC, WindowServer)
+off Cortex-X4 onto P0, causing 35-50% 1T residency loss and 2 MiB X4 L2
+thrashing.
+
+Route the 5 kernel service thread groups' non-BG buckets to P0 (mid_pset_id:
+cpu1..2, the same APC2 cluster that receives all peripheral SPIs via
+spi_mask=0x6), while reserving P2 (cpu5 Cortex-X4 @ 3302.4 MHz) as the
+preferred pset for foreground userspace FIXPRI/FG/IN/DF buckets. Kernel
+threads still free-spill onto P2 whenever P0 is busy and P2 is idle.
+
+Origin-Commit: none (original)
+Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
+---
+
+--- a/osfmk/kern/thread_group.h
++++ b/osfmk/kern/thread_group.h
+@@ -121,7 +121,7 @@
+ void            thread_group_init(void);
+ void            thread_group_resync(boolean_t create);
+ #if CONFIG_SCHED_EDGE
+-void            thread_group_apply_default_edge_pset(pset_id_t default_pset[TH_BUCKET_SCHED_MAX], pset_id_t bg_pset[TH_BUCKET_SCHED_MAX]);
++void            thread_group_apply_default_edge_pset(pset_id_t default_pset[TH_BUCKET_SCHED_MAX], pset_id_t sys_pset[TH_BUCKET_SCHED_MAX], pset_id_t bg_pset[TH_BUCKET_SCHED_MAX]);
+ #endif /* CONFIG_SCHED_EDGE */
+ struct thread_group *thread_group_create_and_retain(uint32_t flags);
+ void            thread_group_init_thread(thread_t t, task_t task);
+--- a/osfmk/kern/thread_group.c
++++ b/osfmk/kern/thread_group.c
+@@ -1548,7 +1548,7 @@
+ }
+ 
+ void
+-thread_group_apply_default_edge_pset(pset_id_t default_pset[TH_BUCKET_SCHED_MAX], pset_id_t bg_pset[TH_BUCKET_SCHED_MAX])
++thread_group_apply_default_edge_pset(pset_id_t default_pset[TH_BUCKET_SCHED_MAX], pset_id_t sys_pset[TH_BUCKET_SCHED_MAX], pset_id_t bg_pset[TH_BUCKET_SCHED_MAX])
+ {
+ 	struct thread_group *tgs[128];
+ 	int n = 0;
+@@ -1563,7 +1563,13 @@
+ 	lck_mtx_unlock(&tg_lock);
+ 
+ 	for (int i = 0; i < n; i++) {
+-		sched_edge_tg_preferred_pset_change(tgs[i], (tgs[i] == tg_background) ? bg_pset : default_pset,
++		uint64_t tgid = thread_group_get_id(tgs[i]);
++		bool is_sys = (tgs[i] == tg_system) || tgid == THREAD_GROUP_SYSTEM ||
++		    tgid == THREAD_GROUP_VM || tgid == THREAD_GROUP_IO_STORAGE ||
++		    tgid == THREAD_GROUP_PERF_CONTROLLER || tgid == THREAD_GROUP_CELLULAR;
++		pset_id_t *target = (tgs[i] == tg_background) ? bg_pset :
++		    (is_sys ? sys_pset : default_pset);
++		sched_edge_tg_preferred_pset_change(tgs[i], target,
+ 		    SCHED_PERFCONTROL_PREFERRED_PSET_MIGRATE_RUNNING | SCHED_PERFCONTROL_PREFERRED_PSET_MIGRATE_RUNNABLE);
+ 		thread_group_release(tgs[i]);
+ 	}
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -57,7 +57,7 @@
+ 
+ #if CONFIG_SCHED_EDGE
+ #include <kern/sched_amp_common.h>
+-extern void thread_group_apply_default_edge_pset(pset_id_t default_pset[TH_BUCKET_SCHED_MAX], pset_id_t bg_pset[TH_BUCKET_SCHED_MAX]);
++extern void thread_group_apply_default_edge_pset(pset_id_t default_pset[TH_BUCKET_SCHED_MAX], pset_id_t sys_pset[TH_BUCKET_SCHED_MAX], pset_id_t bg_pset[TH_BUCKET_SCHED_MAX]);
+ static _Atomic pset_id_t sched_edge_default_e_pset_id = PSET_ID_INVALID;
+ static _Atomic pset_id_t sched_edge_default_p_pset_id = PSET_ID_INVALID;
+ static _Atomic pset_id_t sched_edge_default_prime_pset_id = PSET_ID_INVALID;
+@@ -1413,10 +1413,19 @@
+ 	pset_id_t def_prime = os_atomic_load(&sched_edge_default_prime_pset_id, acquire);
+ 	pset_id_t def_e = os_atomic_load(&sched_edge_default_e_pset_id, acquire);
+ 	if (def_p != PSET_ID_INVALID) {
++		bool is_sys_tg = false;
++		if (clutch != NULL && clutch->sc_tg != NULL) {
++			uint64_t tgid = thread_group_get_id(clutch->sc_tg);
++			is_sys_tg = (tgid == THREAD_GROUP_SYSTEM ||
++			    tgid == THREAD_GROUP_VM ||
++			    tgid == THREAD_GROUP_IO_STORAGE ||
++			    tgid == THREAD_GROUP_PERF_CONTROLLER ||
++			    tgid == THREAD_GROUP_CELLULAR);
++		}
+ 		if (bucket == TH_BUCKET_SHARE_BG && def_e != PSET_ID_INVALID) {
+ 			init_pset = def_e;
+-		} else if ((bucket == TH_BUCKET_FIXPRI || bucket == TH_BUCKET_SHARE_FG ||
+-		    bucket == TH_BUCKET_SHARE_IN || bucket == TH_BUCKET_SHARE_DF) && def_prime != PSET_ID_INVALID) {
++		} else if (!is_sys_tg && (bucket == TH_BUCKET_FIXPRI || bucket == TH_BUCKET_SHARE_FG ||
++		    bucket == TH_BUCKET_SHARE_IN || bucket == TH_BUCKET_SHARE_DF) && def_prime != PSET_ID_INVALID) {
+ 			init_pset = def_prime;
+ 		} else {
+ 			init_pset = def_p;
+@@ -6856,18 +6865,22 @@
+ 		os_atomic_store(&sched_edge_default_prime_pset_id, prime_pset_id, release);
+ 		os_atomic_store(&sched_edge_default_apc1_spill_pset_id, apc1_spill_pset_id, release);
+ 		pset_id_t default_psets[TH_BUCKET_SCHED_MAX];
++		pset_id_t sys_psets[TH_BUCKET_SCHED_MAX];
+ 		pset_id_t bg_psets[TH_BUCKET_SCHED_MAX];
+ 		for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
+ 			if (bucket == TH_BUCKET_SHARE_BG) {
+ 				default_psets[bucket] = eff_e;
++				sys_psets[bucket] = eff_e;
+ 			} else if (bucket == TH_BUCKET_FIXPRI || bucket == TH_BUCKET_SHARE_FG ||
+ 			    bucket == TH_BUCKET_SHARE_IN || bucket == TH_BUCKET_SHARE_DF) {
+ 				default_psets[bucket] = prime_pset_id;
++				sys_psets[bucket] = mid_pset_id;
+ 			} else {
+ 				default_psets[bucket] = mid_pset_id;
++				sys_psets[bucket] = mid_pset_id;
+ 			}
+ 			bg_psets[bucket] = eff_e;
+ 		}
+-		thread_group_apply_default_edge_pset(default_psets, bg_psets);
++		thread_group_apply_default_edge_pset(default_psets, sys_psets, bg_psets);
+ 	}
+ }

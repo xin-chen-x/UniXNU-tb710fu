@@ -26,3 +26,4 @@
 0026-tb710fu-necp-allow-local-network.patch
 0027-tb710fu-csops-entitlements-teamid.patch
 0028-tb710fu-edge-no-premature-ecore-spill.patch
+0029-tb710fu-edge-keep-kernel-off-prime.patch
