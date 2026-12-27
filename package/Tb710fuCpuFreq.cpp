@@ -899,7 +899,7 @@ void governorThread(void *, wait_result_t) {
                     const unsigned offL3 = (gL3Levels.count - 1) / 4u;
                     if (wantL3 > offL3) wantL3 = offL3;
                 }
-                if (gpuTemp >= 900) {
+                if (mode != TbPower::Performance && gpuTemp >= 900) {
                     const unsigned thermL3 = (gL3Levels.count - 1) * 90u / 100u;
                     if (wantL3 > thermL3) wantL3 = thermL3;
                 }
@@ -975,7 +975,7 @@ void governorThread(void *, wait_result_t) {
                 }
                 if (mode == TbPower::Saver && wantDdr > 6u) wantDdr = 6u;
                 if (screenOff && wantDdr > 2u) wantDdr = 2u;
-                if (gpuTemp >= 910 && wantDdr > 8u) {
+                if (mode != TbPower::Performance && gpuTemp >= 910 && wantDdr > 8u) {
                     wantDdr = 8u;
                 }
                 // Never leave a framing window on a reduced tier: if the previous

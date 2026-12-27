@@ -28,3 +28,4 @@
 0028-tb710fu-edge-no-premature-ecore-spill.patch
 0029-tb710fu-edge-keep-kernel-off-prime.patch
 0030-tb710fu-edge-focal-prime-isolation.patch
+0031-tb710fu-release-fastpath-trims.patch

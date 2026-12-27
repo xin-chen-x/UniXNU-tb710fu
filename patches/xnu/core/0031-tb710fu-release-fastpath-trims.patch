@@ -1,0 +1,67 @@
+From: TB710FU clean board
+Subject: [PATCH] Eliminate DEVELOPMENT hot-path recount, static_if asserts, sched hygiene, and proc_ref tracking overhead
+
+UniXNU builds macOS 27.3 arm64e with KERNEL_CONFIGS=DEVELOPMENT (required by
+board scripts and prelink paths), which leaves two high-frequency syscall/CSW
+overheads active (measured at 27.7% system CPU under 84k syscalls/s + 36k CSW/s):
+1. PRECISE_USER_KERNEL_TIME=1 invokes recount_leave_user() and recount_enter_user()
+   (CNTVCT_EL0 + recount_absorb_snap + memcpy) in osfmk/arm64/locore.s on every
+   EL0 syscall, Mach trap, page fault, and interrupt. Add
+   config_skip_precise_user_kernel_time to MACH_DEV in config/MASTER.arm64.bcm2837
+   (matching MACH_RELEASE) with zero struct or kext ABI changes.
+2. Default validation_disables to Apple's KF_* performance overrides (excluding
+   KF_SERIAL_OVRD so COM5 CDC console remains active, and still overridable via
+   validation_disables=0 boot-arg), NOP-patching mach_assert, lck_rw_debug,
+   sched_debug_preemption_disable, sched_debug_interrupt_disable, and
+   sched_debug_pmc via static_if and disabling per-syscall proc_ref_debug tracking.
+
+Origin-Commit: none (original)
+Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
+---
+
+--- a/config/MASTER.arm64.bcm2837
++++ b/config/MASTER.arm64.bcm2837
+@@ -71,7 +71,7 @@
+ #endif
+ #  MACH_BASE =      [ mach config_ecc_logging vc_progress_white importance_inheritance config_atm config_coalitions config_iosched config_library_validation config_sysdiagnose config_telemetry config_mach_bridge_recv_time config_quiesce_counter config_io_compression_stats config_arm_pfz phys_write_acct config_service_port_info PARAVIRT_BASE ]
+ #  MACH_RELEASE =   [ MACH_BASE config_skip_precise_user_kernel_time debugger_for_zone_info ]
+-#  MACH_DEV =       [ MACH_BASE config_io_accounting importance_trace config_task_suspend_stats ]
++#  MACH_DEV =       [ MACH_BASE config_skip_precise_user_kernel_time config_io_accounting importance_trace config_task_suspend_stats ]
+ #  MACH_DEBUG =     [ MACH_BASE config_io_accounting importance_trace importance_debug config_task_suspend_stats ]
+ #  SCHED_BASE =     [ config_sched_timeshare_core config_sched_deferred_ast config_clutch config_sched_sfi config_taskwatch config_preadopt_tg ]
+ #  SCHED_RELEASE =  [ SCHED_BASE ]
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -2248,7 +2248,22 @@
+ 
+ #include <machine/machine_cpu.h>
+ 
+-TUNABLE(uint32_t, kern_feature_overrides, "validation_disables", 0);
++#define TB710FU_DEFAULT_VALIDATION_DISABLES ( \
++	KF_PMAPV_OVRD | \
++	KF_MATV_OVRD | \
++	KF_COMPRSV_OVRD | \
++	KF_INTERRUPT_MASKED_DEBUG_OVRD | \
++	KF_TRAPTRACE_OVRD | \
++	KF_IOTRACE_OVRD | \
++	KF_SCHED_HYGIENE_DEBUG_PMC_OVRD | \
++	KF_MACH_ASSERT_OVRD | \
++	KF_MADVISE_FREE_DEBUG_OVRD | \
++	KF_DISABLE_FP_POPC_ON_PGFLT | \
++	KF_DISABLE_PROD_TRC_VALIDATION | \
++	KF_PREEMPTION_DISABLED_DEBUG_OVRD | \
++	KF_DISABLE_PROCREF_TRACKING_OVRD)
++
++TUNABLE(uint32_t, kern_feature_overrides, "validation_disables", TB710FU_DEFAULT_VALIDATION_DISABLES);
+ 
+ __startup_func
+ static void
+@@ -2289,7 +2304,7 @@
+ 	 * Compute the value of kern_feature_override like it will look like
+ 	 * after kern_feature_override_init().
+ 	 */
+-	kf_ovrd = static_if_boot_arg_uint64(args, "validation_disables", 0);
++	kf_ovrd = static_if_boot_arg_uint64(args, "validation_disables", TB710FU_DEFAULT_VALIDATION_DISABLES);
+ 	if (static_if_boot_arg_uint64(args, "serverperfmode", 0)) {
+ 		kf_ovrd |= KF_SERVER_PERF_MODE_OVRD;
+ 	}
