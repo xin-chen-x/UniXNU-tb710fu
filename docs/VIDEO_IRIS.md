@@ -13,7 +13,9 @@ writes a word per pair. Other incompatible offsets keep the byte loop.
 Reduction retains the original byte loop for incompatible offsets.
 The code never reads before the row or uses padding as scratch storage.
 
-`python3 scripts/check-tb710fu-tablet-host.py --bench` exercises the two
+Build `scripts/tests/tb710fu_iris_picture_bench.cpp` with
+`xcrun clang++ -std=c++17 -O2 -mgeneral-regs-only
+-Ipackage/Tb710fuIris/qcom-iris/kernel` and run it to exercise the two
 directions, odd widths, mixed pitches and aligned controls. The correctness
 test checks each offset pair against scalar results with guard bytes. These
 are copy microbenchmarks. Playback throughput also depends on decode,
