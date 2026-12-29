@@ -1,0 +1,137 @@
+From: TB710FU clean board
+Subject: [PATCH] Pack 1T-3T Edge work onto P2 (X4) and P0 (APC2 A720-high) before waking P1 (APC1 A720-low)
+
+On SM8650Q-AB, EPSS d1 (P1: cpu3..4, A720-low, MPIDR Aff1 5/6) and d2
+(P2: cpu5, Cortex-X4 Prime, Aff1 7) share one physical 3-core APC1 cluster
+rail. EPSS hardware clamps Cortex-X4 to 3052 MHz (cc=3) whenever any d1 core
+is awake, and unlocks 3110..3302.4 MHz (cc=1) only when both d1 cores are
+PSCI power-collapsed. Meanwhile P0 (cpu1..2, A720-high, d3, Aff1 3/4) sits on
+an independent APC2 rail.
+
+Previously, when P0 had 1 busy core (dst_load > 0) and 1 idle core (cpu2),
+sched_edge_migration_check()'s dst_load == 0 fast path skipped P0 and spilled
+a 3rd thread directly onto idle P1 (cpu3), waking APC1 d1 unnecessarily and
+clamping X4 from 3302.4 MHz to 3052 MHz while dragging d1 up to 2956 MHz.
+
+Track the shared-APC1 overflow pset (P1 = P-pset distinct from P2 and P0):
+1. In sched_edge_migration_check(), immediately spill from P-psets to P0
+   whenever P0 has a live idle CPU, defer spilling to P1 while P0 still has
+   an idle CPU, and immediately spill to an idle P1 core once P0 is full
+   (preserving zero-delay 4T-6T scaling).
+2. In sched_edge_steal_thread(), prevent P1 from stealing P-core work while
+   P0 still has a live idle CPU.
+3. In sched_edge_thread_should_yield_for_rebalance(), compact unbound P-tier
+   threads off P1 back onto P0 whenever P0 has a live idle CPU so P1 drains
+   to PSCI power-collapse promptly after 4T-6T bursts end.
+
+Origin-Commit: none (original)
+Upstream-Ref: UniXNU/UniXNU@0c1bac3d51a3009dca1708b15a5198f4b43d057a
+---
+
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -61,6 +61,7 @@
+ static _Atomic pset_id_t sched_edge_default_e_pset_id = PSET_ID_INVALID;
+ static _Atomic pset_id_t sched_edge_default_p_pset_id = PSET_ID_INVALID;
+ static _Atomic pset_id_t sched_edge_default_prime_pset_id = PSET_ID_INVALID;
++static _Atomic pset_id_t sched_edge_default_apc1_spill_pset_id = PSET_ID_INVALID;
+ #endif /* CONFIG_SCHED_EDGE */
+ 
+ #if CONFIG_SCHED_CLUTCH
+@@ -5076,6 +5077,16 @@
+ 		if (idle_pset->pset_type == PSET_AMP_E && steal_from_pset->pset_type == PSET_AMP_P &&
+ 		    sched_edge_native_psets_have_idle_cpu(steal_from_pset)) {
+ 			continue;
++		}
++		pset_id_t mid_pset_id = os_atomic_load(&sched_edge_default_p_pset_id, relaxed);
++		pset_id_t apc1_spill_id = os_atomic_load(&sched_edge_default_apc1_spill_pset_id, relaxed);
++		if (apc1_spill_id != PSET_ID_INVALID && mid_pset_id != PSET_ID_INVALID &&
++		    idle_pset->pset_id == apc1_spill_id && steal_from_pset->pset_type == PSET_AMP_P) {
++			processor_set_t mid_pset = pset_for_id(mid_pset_id);
++			if (mid_pset != NULL &&
++			    (mid_pset->cpu_state_map[PROCESSOR_IDLE] & mid_pset->recommended_bitmask) != 0) {
++				continue;
++			}
+ 		}
+ 		bitmap_t migration_allowed_map =
+ 		    os_atomic_load(idle_pset->pset_clutch_root.scr_incoming_migration_allowed[PERMISSIVE_MIGRATION_BUCKET], relaxed);
+@@ -5760,6 +5770,18 @@
+ 	     (prime_pset != PSET_ID_INVALID && preferred_pset->pset_id == prime_pset &&
+ 	      (preferred_pset->cpu_state_map[PROCESSOR_IDLE] & preferred_pset->recommended_bitmask) != 0))) {
+ 		return true;
++	}
++	pset_id_t mid_pset_id = os_atomic_load(&sched_edge_default_p_pset_id, relaxed);
++	pset_id_t apc1_spill_id = os_atomic_load(&sched_edge_default_apc1_spill_pset_id, relaxed);
++	if (apc1_spill_id != PSET_ID_INVALID && mid_pset_id != PSET_ID_INVALID &&
++	    processor->processor_set->pset_id == apc1_spill_id &&
++	    preferred_pset->pset_type == PSET_AMP_P &&
++	    thread->bound_processor == PROCESSOR_NULL) {
++		processor_set_t mid_pset = pset_for_id(mid_pset_id);
++		if (mid_pset != NULL &&
++		    (mid_pset->cpu_state_map[PROCESSOR_IDLE] & mid_pset->recommended_bitmask) != 0) {
++			return true;
++		}
+ 	}
+ 
+ 	/*
+@@ -6026,6 +6048,29 @@
+ 	if (prime_pset != PSET_ID_INVALID && preferred_pset_id == prime_pset &&
+ 	    (preferred_pset->cpu_state_map[PROCESSOR_IDLE] & preferred_pset->recommended_bitmask) != 0) {
+ 		return false;
++	}
++	pset_id_t mid_pset_id = os_atomic_load(&sched_edge_default_p_pset_id, relaxed);
++	pset_id_t apc1_spill_id = os_atomic_load(&sched_edge_default_apc1_spill_pset_id, relaxed);
++	if (!shared_rsrc_thread && preferred_pset_type == PSET_AMP_P && dst_pset->pset_type == PSET_AMP_P &&
++	    apc1_spill_id != PSET_ID_INVALID && mid_pset_id != PSET_ID_INVALID) {
++		processor_set_t mid_pset = pset_for_id(mid_pset_id);
++		bool mid_has_idle = (mid_pset != NULL &&
++		    (mid_pset->cpu_state_map[PROCESSOR_IDLE] & mid_pset->recommended_bitmask) != 0);
++		if (dst_pset->pset_id == mid_pset_id && mid_has_idle) {
++			*selected_pset = dst_pset;
++			*max_edge_delta = preferred_pset_load;
++			return true;
++		}
++		if (dst_pset->pset_id == apc1_spill_id) {
++			if (mid_has_idle) {
++				return false;
++			}
++			if ((dst_pset->cpu_state_map[PROCESSOR_IDLE] & dst_pset->recommended_bitmask) != 0) {
++				*selected_pset = dst_pset;
++				*max_edge_delta = preferred_pset_load;
++				return true;
++			}
++		}
+ 	}
+ 	if (!shared_rsrc_thread && preferred_pset_type == PSET_AMP_P && dst_pset->pset_type == PSET_AMP_E) {
+ 		if (sched_edge_native_psets_have_idle_cpu(preferred_pset)) {
+@@ -6755,6 +6800,7 @@
+ 	 * across all P-core psets, plus the default mid P-core pset (A720-high). */
+ 	pset_id_t prime_pset_id = p_pset_id;
+ 	pset_id_t mid_pset_id = PSET_ID_INVALID;
++	pset_id_t apc1_spill_pset_id = PSET_ID_INVALID;
+ 	if (p_pset_id != PSET_ID_INVALID) {
+ 		const ml_topology_info_t *topo = ml_get_topology_info();
+ 		int prime_cpu = -1;
+@@ -6782,6 +6828,14 @@
+ 		if (mid_pset_id == PSET_ID_INVALID) {
+ 			mid_pset_id = prime_pset_id;
+ 		}
++		for (int pid = 0; pid < sched_num_psets; pid++) {
++			processor_set_t ps = pset_for_id(pid);
++			if (sched_edge_stir_the_pot_core_type_is_desired(ps) &&
++			    (pset_id_t)pid != prime_pset_id && (pset_id_t)pid != mid_pset_id) {
++				apc1_spill_pset_id = (pset_id_t)pid;
++				break;
++			}
++		}
+ 		if (prime_cpu >= 0) {
+ 			processor_set_t p_pset = pset_for_id(prime_pset_id);
+ 			pset_lock(p_pset);
+@@ -6799,6 +6853,7 @@
+ 		os_atomic_store(&sched_edge_default_e_pset_id, eff_e, release);
+ 		os_atomic_store(&sched_edge_default_p_pset_id, mid_pset_id, release);
+ 		os_atomic_store(&sched_edge_default_prime_pset_id, prime_pset_id, release);
++		os_atomic_store(&sched_edge_default_apc1_spill_pset_id, apc1_spill_pset_id, release);
+ 		pset_id_t default_psets[TH_BUCKET_SCHED_MAX];
+ 		pset_id_t bg_psets[TH_BUCKET_SCHED_MAX];
+ 		for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {

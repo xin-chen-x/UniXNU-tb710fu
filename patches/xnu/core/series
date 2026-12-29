@@ -25,7 +25,11 @@
 0025-tb710fu-platform-sleep.patch
 0026-tb710fu-necp-allow-local-network.patch
 0027-tb710fu-csops-entitlements-teamid.patch
-0028-tb710fu-edge-no-premature-ecore-spill.patch
-0029-tb710fu-edge-keep-kernel-off-prime.patch
-0030-tb710fu-edge-focal-prime-isolation.patch
-0031-tb710fu-release-fastpath-trims.patch
+0028-tb710fu-4cluster-topology.patch
+0029-tb710fu-arm64-ui-critical-tg-ageout.patch
+0030-tb710fu-edge-prime-rebalance.patch
+0031-tb710fu-edge-no-premature-ecore-spill.patch
+0032-tb710fu-edge-apc1-cluster-pack.patch
+0033-tb710fu-edge-keep-kernel-off-prime.patch
+0034-tb710fu-edge-focal-prime-isolation.patch
+0035-tb710fu-release-fastpath-trims.patch
