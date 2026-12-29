@@ -72,6 +72,7 @@ extern "C" uint32_t tb710fu_rpmh_irq_update(uintptr_t address, uint32_t mask, ui
 #include <pexpert/pexpert.h>
 #include <string.h>
 #include <sys/errno.h>
+#include <sys/sysctl.h>
 
 extern "C" {
 #include "Tb710fuGeni.h"
@@ -87,6 +88,7 @@ extern "C" {
 #include "Tb710fuSpmi.h"
 #include "Tb710fuTracker.h"
 #include "Tb710fuPogoLed.h"
+#include "Tb710fuPogoWire.h"
 
 int tb710fu_fw_open_addon_path(const char *path, void **handle, uint64_t *size) __attribute__((weak_import));
 int tb710fu_fw_read(void *handle, uint64_t offset, void *to, size_t length) __attribute__((weak_import));
@@ -359,6 +361,131 @@ static IOLock *pogo_led_lock(void)
     IOLockFree(fresh);
     return expected;
 }
+
+/* Userland scroll-inertia wire.  The pogo feed loop appends two-finger
+ * centroid samples to gPogoScrollWire; the tb710fu-pogo-scroll daemon reads
+ * them via kern.tb710fu_pogo_scroll and synthesises the 0.998/ms post-lift
+ * coast (matching the measured touchscreen swipe inertia).  The native
+ * MTCompactV7 trackpad path is unchanged, so the 3/4-finger gestures and
+ * direct two-finger scroll keep working; only the native momentum coast is
+ * disabled (TrackpadMomentumScroll above) and the daemon owns the coast.
+ * The lease (kern.tb710fu_pogo_scroll_claim) lets the daemon gate its own
+ * output and fall back to no custom coast if it dies. */
+static struct tb710fu_pogo_wire gPogoScrollWire;
+static struct tb710fu_pogo_lease gPogoScrollLease;
+static IOLock *gPogoScrollWireLock = nullptr;
+
+static IOLock *pogo_scroll_wire_lock(void)
+{
+    IOLock *lock = __atomic_load_n(&gPogoScrollWireLock, __ATOMIC_ACQUIRE);
+    if (lock) return lock;
+    IOLock *fresh = IOLockAlloc();
+    if (!fresh) return nullptr;
+    IOLock *expected = nullptr;
+    if (__atomic_compare_exchange_n(&gPogoScrollWireLock, &expected, fresh, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return fresh;
+    }
+    IOLockFree(fresh);
+    return expected;
+}
+
+/* Publish one touch frame as a centroid sample.  `down` is the number of
+ * Tip=1 contacts and the centroid is over those.  The daemon treats
+ * fingers>=2 with the SCROLL flag as scroll input and fingers==0 as the
+ * lift that starts the coast. */
+static void pogo_scroll_wire_publish(uint64_t at_ns,
+                                  const struct tb710fu_pogo_tp_contact *contacts,
+                                  unsigned count, unsigned buttons)
+{
+    struct tb710fu_pogo_sample ws;
+    int64_t cx = 0;
+    int64_t cy = 0;
+    unsigned down = 0u;
+    unsigned i;
+    IOLock *lock;
+
+    for (i = 0u; i < count; ++i) {
+        if (contacts[i].tip) {
+            cx += (int64_t)contacts[i].x;
+            cy += (int64_t)contacts[i].y;
+            ++down;
+        }
+    }
+    memset(&ws, 0, sizeof(ws);
+    ws.time_ns = at_ns;
+    ws.fingers = (uint16_t)down;
+    ws.flags = TB710FU_POGO_SAMPLE_FLAG_SCROLL;
+    if (buttons != 0u) ws.flags |= TB710FU_POGO_SAMPLE_FLAG_BUTTON;
+    if (down > 0u) {
+        ws.x = (int32_t)(cx / (int64_t)down;
+        ws.y = (int32_t)(cy / (int64_t)down;
+    }
+    lock = pogo_scroll_wire_lock();
+    if (!lock) return;
+    IOLockLock(lock;
+    tb710fu_pogo_wire_append(&gPogoScrollWire, &ws;
+    IOLockUnlock(lock;
+}
+
+/* Invalidate the ring across a pogo attach/detach so the daemon drops any
+ * stale samples and re-anchors on the next session. */
+static void pogo_scroll_wire_bump_generation(void)
+{
+    IOLock *lock = pogo_scroll_wire_lock();
+    if (!lock) return;
+    IOLockLock(lock;
+    tb710fu_pogo_wire_bump_generation(&gPogoScrollWire;
+    IOLockUnlock(lock;
+}
+
+static int pogo_scroll_sysctl(struct sysctl_oid *oidp, void *arg1,
+                          int arg2, struct sysctl_req *req)
+{
+    struct tb710fu_pogo_wire snap;
+    IOLock *lock;
+
+    (void)oidp;
+    (void)arg1;
+    (void)arg2;
+    lock = pogo_scroll_wire_lock();
+    if (!lock) return EIO;
+    IOLockLock(lock;
+    snap = gPogoScrollWire;
+    snap.flags = tb710fu_pogo_lease_active(&gPogoScrollLease, now_ns()
+                    ? TB710FU_POGO_WIRE_FLAG_CLAIM_ACTIVE : 0u;
+    IOLockUnlock(lock;
+    return SYSCTL_OUT(req, &snap, sizeof(snap;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, tb710fu_pogo_scroll,
+    CTLTYPE_STRUCT | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    NULL, 0, pogo_scroll_sysctl, "S,tb710fu_pogo_scroll",
+    "TB710FU Pogo two-finger centroid ring for the userland scroll daemon");
+
+static int pogo_scroll_claim_sysctl(struct sysctl_oid *oidp, void *arg1,
+                          int arg2, struct sysctl_req *req)
+{
+    int val = 0;
+    int err;
+
+    (void)oidp;
+    (void)arg1;
+    (void)arg2;
+    err = sysctl_handle_int(oidp, &val, 0, req;
+    if (err || !req->newptr) return err;
+    if (val != 0) {
+        tb710fu_pogo_lease_renew(&gPogoScrollLease, now_ns();
+    } else {
+        tb710fu_pogo_lease_release(&gPogoScrollLease;
+    }
+    return 0;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, tb710fu_pogo_scroll_claim,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    NULL, 0, pogo_scroll_claim_sysctl, "I",
+    "TB710FU Pogo scroll lease: 1=renew (daemon heartbeat), 0=release");
 
 static void pogo_led_note_host(uint8_t led)
 {
@@ -2176,7 +2303,12 @@ static bool pogo_install_trackpad_personality()
         if (prefDef) {
             prefDef->setObject("Clicking", kOSBooleanTrue);
             prefDef->setObject("TrackpadScroll", kOSBooleanTrue);
-            prefDef->setObject("TrackpadMomentumScroll", kOSBooleanTrue);
+            /* The userland PogoScrollEngine synthesises the post-lift coast at
+             * 0.998/ms (matching the touchscreen swipe inertia); the native momentum
+             * model decays ~2.6x faster, so it is disabled here and the daemon
+             * owns the coast.  Direct two-finger scroll and the 3/4-finger
+             * gestures are untouched. */
+            prefDef->setObject("TrackpadMomentumScroll", kOSBooleanFalse);
             prefDef->setObject("TrackpadRightClick", kOSBooleanTrue);
             prefDef->setObject("TrackpadPinch", kOSBooleanTrue);
             pogo_personality_set_number(prefDef, "TrackpadHorizScroll", 1u);
@@ -3517,6 +3649,9 @@ void keys_start(void)
                 pogo_led_note_link_lost();
                 nextLedAttemptNs = 0u;
                 tb710fu_pogo_tp_init(&pogoTrackpad);
+                /* Invalidate the userland scroll ring so the daemon drops any
+                 * stale samples across a pogo attach/detach. */
+                pogo_scroll_wire_bump_generation();
             };
 
             while (!gStop) {
@@ -3703,6 +3838,8 @@ void keys_start(void)
                                                 pogo_trackpad_submit(&reports[r]);
                                             }
                                         }
+                                        /* Publish the centroid for the userland scroll daemon; the native MTCompactV7 feed above is unchanged. */
+                                        pogo_scroll_wire_publish(frameNowNs, rawContacts, rawCount, outButtons != 0u ? 1u : 0u);
                                         lastTouchEmitWallNs = frameNowNs;
                                     }
                                 }
