@@ -350,7 +350,6 @@ uint32_t gCoherenceStage = 0;
 uint32_t gCoherenceCounts[2][3] = {};
 uint32_t gDcvsState = 0, gDcvsPeakMHz = 0, gDcvsBusy = 0, gDcvsEwmaBusy = 0;
 volatile uint32_t gDcvsActiveRender = 0;
-uint32_t gGpuActiveOpps = 13u, gGpuSpeedBin = 0xffu;
 uint64_t gDcvsDisplayWaitMach = 0;
 int gDcvsTempDeciC = 0;
 TbPower::CpuPeerThermal gDcvsPeerThermal = {};
