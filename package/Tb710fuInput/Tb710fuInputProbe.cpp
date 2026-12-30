@@ -412,20 +412,20 @@ static void pogo_scroll_wire_publish(uint64_t at_ns,
             ++down;
         }
     }
-    memset(&ws, 0, sizeof(ws);
+    memset(&ws, 0, sizeof(ws));
     ws.time_ns = at_ns;
     ws.fingers = (uint16_t)down;
     ws.flags = TB710FU_POGO_SAMPLE_FLAG_SCROLL;
     if (buttons != 0u) ws.flags |= TB710FU_POGO_SAMPLE_FLAG_BUTTON;
     if (down > 0u) {
-        ws.x = (int32_t)(cx / (int64_t)down;
-        ws.y = (int32_t)(cy / (int64_t)down;
+        ws.x = (int32_t)(cx / (int64_t)down);
+        ws.y = (int32_t)(cy / (int64_t)down);
     }
     lock = pogo_scroll_wire_lock();
     if (!lock) return;
-    IOLockLock(lock;
-    tb710fu_pogo_wire_append(&gPogoScrollWire, &ws;
-    IOLockUnlock(lock;
+    IOLockLock(lock);
+    tb710fu_pogo_wire_append(&gPogoScrollWire, &ws);
+    IOLockUnlock(lock);
 }
 
 /* Invalidate the ring across a pogo attach/detach so the daemon drops any
@@ -434,9 +434,9 @@ static void pogo_scroll_wire_bump_generation(void)
 {
     IOLock *lock = pogo_scroll_wire_lock();
     if (!lock) return;
-    IOLockLock(lock;
-    tb710fu_pogo_wire_bump_generation(&gPogoScrollWire;
-    IOLockUnlock(lock;
+    IOLockLock(lock);
+    tb710fu_pogo_wire_bump_generation(&gPogoScrollWire);
+    IOLockUnlock(lock);
 }
 
 static int pogo_scroll_sysctl(struct sysctl_oid *oidp, void *arg1,
@@ -450,12 +450,12 @@ static int pogo_scroll_sysctl(struct sysctl_oid *oidp, void *arg1,
     (void)arg2;
     lock = pogo_scroll_wire_lock();
     if (!lock) return EIO;
-    IOLockLock(lock;
+    IOLockLock(lock);
     snap = gPogoScrollWire;
-    snap.flags = tb710fu_pogo_lease_active(&gPogoScrollLease, now_ns()
+    snap.flags = tb710fu_pogo_lease_active(&gPogoScrollLease, now_ns())
                     ? TB710FU_POGO_WIRE_FLAG_CLAIM_ACTIVE : 0u;
-    IOLockUnlock(lock;
-    return SYSCTL_OUT(req, &snap, sizeof(snap;
+    IOLockUnlock(lock);
+    return SYSCTL_OUT(req, &snap, sizeof(snap));
 }
 
 SYSCTL_PROC(_kern, OID_AUTO, tb710fu_pogo_scroll,
@@ -472,12 +472,12 @@ static int pogo_scroll_claim_sysctl(struct sysctl_oid *oidp, void *arg1,
     (void)oidp;
     (void)arg1;
     (void)arg2;
-    err = sysctl_handle_int(oidp, &val, 0, req;
+    err = sysctl_handle_int(oidp, &val, 0, req);
     if (err || !req->newptr) return err;
     if (val != 0) {
-        tb710fu_pogo_lease_renew(&gPogoScrollLease, now_ns();
+        tb710fu_pogo_lease_renew(&gPogoScrollLease, now_ns());
     } else {
-        tb710fu_pogo_lease_release(&gPogoScrollLease;
+        tb710fu_pogo_lease_release(&gPogoScrollLease);
     }
     return 0;
 }
