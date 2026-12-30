@@ -2339,6 +2339,18 @@ void load_native_trackpad_kext()
 {
     if (gPogoNativeKextLoadAttempted) return;
     gPogoNativeKextLoadAttempted = true;
+    /* Boot-arg gate for single-variable verification of the desktop-freeze
+     * hypothesis.  The native trackpad path (AppleMultitouchDriver /
+     * AppleTopCaseHIDEventDriver / AppleTopCaseDriverV2 + IOCatalogue
+     * addDrivers(match)) is the only brand-new IOKit work 12985b7 does that
+     * 0a371b9 did not; tb710fu-pogo-kext=0 skips it entirely so one boot
+     * isolates this path.  Default remains on. */
+    int pogoKext = 1;
+    (void)PE_parse_boot_argn("tb710fu-pogo-kext", &pogoKext, sizeof(pogoKext));
+    if (pogoKext == 0) {
+        TB710FU_LOG("pogo: native trackpad kext load disabled by boot-arg tb710fu-pogo-kext=0\n");
+        return;
+    }
     const OSReturn multitouch = OSKext::loadKextWithIdentifier(
         "com.apple.driver.AppleMultitouchDriver", false, false,
         kOSKextExcludeNone, kOSKextExcludeNone, nullptr);

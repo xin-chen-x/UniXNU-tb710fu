@@ -300,6 +300,15 @@ diagnostic = false
 description = "Enable event-driven sched_perfcontrol (CLPC-lite) fast ramp hooks."
 
 [[bootarg]]
+name = "tb710fu-pogo-kext"
+type = "u32"
+default = "1"
+driver = "Tb710fuInput"
+layer = "L1"
+diagnostic = false
+description = "Native trackpad kext load (AppleMultitouchDriver/AppleTopCaseHIDEventDriver/AppleTopCaseDriverV2 + IOCatalogue match). 0 skips it for desktop-freeze isolation."
+
+[[bootarg]]
 name = "tb710fu-touch"
 type = "u32"
 default = "0"
